@@ -117,3 +117,9 @@ train-sync/
 ## License
 
 [MIT](LICENSE)
+
+### Sync confidence and connection status
+
+“Live Synced” means the listener has a recent clock-pong and has successfully scheduled recent PCM. It is not a measurement of acoustic alignment. An idle but reachable host shows “waiting for audio”; an unresponsive connection retries automatically. Clock estimates assume approximately symmetric network delays; different Bluetooth codecs, route buffering, and host capture delays can still cause audible skew. Calibrate each actual output route using the generated tone and lip-sync control. The host audio capture path cannot delay the source app. Browser wake lock is optional on secure contexts, so keep the listener visible if using a plain HTTP hotspot.
+
+`node scripts/sim_listener_liveness.mjs` checks deterministic connection/clock/audio lifecycle without hardware. `node scripts/sim_long_duration.mjs` additionally reports an asymmetric path without treating that result as physical timing. Real Android/iOS output routes, hotspot client limits and audio capture restrictions must be checked on actual devices.

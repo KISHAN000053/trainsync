@@ -17,7 +17,7 @@ const code = [
   source('handleClockPong','      // WebSocket Lifecycle'),
 ].join('\n');
 const create=new Function('state','performance','updateFormatMetric','DRIFT_HIGH_WATER_SEC','DRIFT_HARD_RESET_SEC','MIN_TARGET_BUFFER_SEC',code+'\nreturn {schedulePcm16Frame,handleClockPong,stopAllScheduledAudio}');
-function run({ratio,buffer,seed}) {
+function run({ratio,buffer,seed,asymmetric=false}) {
   const epoch=1700000000000;
   const duration=30*60*1000;
   let now=0, emit=0, maxSources=0, maxDelay=0, played=0;
@@ -36,7 +36,7 @@ function run({ratio,buffer,seed}) {
   function advance(t){now=t;for(const x of pending){if(x.end<=ctx.currentTime){pending.delete(x);x.onended?.()}}}
   let latest=-1;
   const events=[];
-  function path(t){return t<600000?[3,3]:t<1200000?[18,32]:[5,10]}
+  function path(t){return asymmetric?[3,80]:t<600000?[3,3]:t<1200000?[18,32]:[5,10]}
   for(let t=0;t<duration;t+=10){
     const [,down]=path(t);
     const stall=t>0 && t%60000<10 ? t+350 : 0;
@@ -68,3 +68,10 @@ for(const cfg of [{ratio:1.0005,buffer:60,seed:3},{ratio:0.9995,buffer:180,seed:
   const m=run(cfg);console.log(JSON.stringify(m)); assert(m.played/m.frames>0.95);assert(m.p95TimingErrorMs<50);assert(Math.abs(m.lateMeanErrorMs)<40);assert(m.maxSources<128);assert(m.maxDelayMs<750);
 }
 console.log('30-minute actual scheduler deterministic virtual-time gates passed (not hardware latency)');
+
+// Observational confidence limit: a midpoint RTT estimate cannot distinguish
+// upstream from downstream latency. No physical output delay is modeled.
+const asymmetric=run({ratio:1,buffer:180,seed:3,asymmetric:true});
+console.log('Asymmetric path (3ms up, 80ms down), timing estimate only:',JSON.stringify(asymmetric));
+assert(asymmetric.played/asymmetric.frames>0.95);
+assert(asymmetric.maxSources<128 && asymmetric.maxDelayMs<750);
