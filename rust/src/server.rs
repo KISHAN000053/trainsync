@@ -1,9 +1,9 @@
 use std::io::{self, Cursor, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::hub::{BroadcastHub, ClientSlot};
 use crate::proto;
@@ -11,6 +11,16 @@ use crate::proto;
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const MAX_HTTP_HEAD: usize = 8192;
 const MAX_WS_CLIENT_PAYLOAD: usize = 65_536;
+const MAX_CONNECTIONS: usize = crate::hub::MAX_CLIENTS + 16;
+const HEADER_DEADLINE: Duration = Duration::from_secs(3);
+const FRAME_DEADLINE: Duration = Duration::from_secs(3);
+
+struct ConnectionPermit(Arc<AtomicUsize>);
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub struct ServerHandle {
     port: u16,
@@ -24,6 +34,9 @@ impl ServerHandle {
     /// Starts the HTTP/1.1 + WebSocket server on `0.0.0.0:port`.
     /// Passing `port = 0` lets the OS assign an ephemeral port (useful for tests).
     pub fn start(port: u16, token: String, sample_rate: u32, channels: u8) -> io::Result<Self> {
+        if token.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "room token is required"));
+        }
         let listener = TcpListener::bind(("0.0.0.0", port))?;
         let actual_port = listener.local_addr()?.port();
         let hub = Arc::new(BroadcastHub::new(sample_rate, channels));
@@ -97,6 +110,7 @@ impl Drop for ServerHandle {
 }
 
 fn accept_loop(listener: TcpListener, hub: Arc<BroadcastHub>, running: Arc<AtomicBool>, token: Arc<String>) {
+    let connections = Arc::new(AtomicUsize::new(0));
     while running.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, peer_addr)) => {
@@ -104,12 +118,20 @@ fn accept_loop(listener: TcpListener, hub: Arc<BroadcastHub>, running: Arc<Atomi
                     let _ = stream.shutdown(Shutdown::Both);
                     break;
                 }
+                // Only the accept thread increments; workers only release permits.
+                if connections.load(Ordering::Acquire) >= MAX_CONNECTIONS {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
+                connections.fetch_add(1, Ordering::AcqRel);
+                let permit = ConnectionPermit(Arc::clone(&connections));
                 let hub_c = Arc::clone(&hub);
                 let running_c = Arc::clone(&running);
                 let token_c = Arc::clone(&token);
                 let _ = thread::Builder::new()
                     .name("trainsync-conn".to_string())
                     .spawn(move || {
+                        let _permit = permit;
                         handle_connection(stream, peer_addr, hub_c, running_c, token_c);
                     });
             }
@@ -136,13 +158,22 @@ struct ParsedRequest {
 fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 1024];
+    let deadline = Instant::now() + HEADER_DEADLINE;
     let header_end = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "http header deadline"));
+        }
+        stream.set_read_timeout(Some(remaining))?;
         let n = stream.read(&mut tmp)?;
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof before headers"));
         }
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+            if pos > MAX_HTTP_HEAD {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "http headers too large"));
+            }
             break pos;
         }
         if buf.len() > MAX_HTTP_HEAD {
@@ -249,6 +280,7 @@ fn handle_connection(
         Err(_) => return,
     };
 
+    if !running.load(Ordering::Acquire) { return; }
     let is_head = req.method == "HEAD";
     if req.method != "GET" && !is_head {
         let _ = write_http_response(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed", false);
@@ -325,6 +357,7 @@ fn handle_connection(
                 slot: Arc::clone(&slot),
             };
 
+            if !running.load(Ordering::Acquire) { return; }
             let accept = proto::compute_ws_accept(ws_key);
             let handshake = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
@@ -426,6 +459,34 @@ fn ws_writer_loop(write_stream: Arc<Mutex<TcpStream>>, slot: Arc<ClientSlot>, ru
     }
 }
 
+// read_exact cannot resume a partially consumed frame after a socket timeout.
+// Preserve partial fragments, but put a firm deadline on a stalled frame.
+struct FrameRead<'a, R> {
+    reader: &'a mut R,
+    started: Option<Instant>,
+}
+
+impl<R: Read> Read for FrameRead<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.started.is_some_and(|t| t.elapsed() >= FRAME_DEADLINE) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "websocket frame deadline"));
+            }
+            match self.reader.read(buf) {
+                Ok(n) => {
+                    if n > 0 && self.started.is_none() {
+                        self.started = Some(Instant::now());
+                    }
+                    return Ok(n);
+                }
+                Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+                    && self.started.is_some() => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+}
+
 fn ws_reader_loop<R: Read>(
     reader: &mut R,
     write_stream: &Arc<Mutex<TcpStream>>,
@@ -433,7 +494,8 @@ fn ws_reader_loop<R: Read>(
     running: &Arc<AtomicBool>,
 ) {
     while running.load(Ordering::Acquire) && !slot.is_closed() {
-        match proto::read_ws_frame(reader, MAX_WS_CLIENT_PAYLOAD) {
+        let mut frame_reader = FrameRead { reader, started: None };
+        match proto::read_client_ws_frame(&mut frame_reader, MAX_WS_CLIENT_PAYLOAD) {
             Ok(frame) => match frame.opcode {
                 proto::OP_BINARY => {
                     if let Some(pong_pkt) = proto::build_clock_sync_pong(&frame.payload, proto::now_epoch_ms()) {
@@ -570,6 +632,106 @@ mod tests {
         assert!(resp3.starts_with("HTTP/1.1 403 Forbidden"));
 
         srv.stop();
+    }
+
+    #[test]
+    fn empty_room_token_is_rejected() {
+        assert!(ServerHandle::start(0, String::new(), 48_000, 2).is_err());
+    }
+
+    #[test]
+    fn connection_limit_rejects_pending_sockets_and_recovers() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut pending = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+            stream.write_all(b"G").unwrap();
+            pending.push(stream);
+        }
+        thread::sleep(Duration::from_millis(100));
+        let mut refused = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        refused.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let _ = refused.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut data = Vec::new();
+        match refused.read_to_end(&mut data) {
+            Ok(_) => {},
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {},
+            Err(e) => panic!("connection was not promptly refused: {e}"),
+        }
+        assert!(!data.starts_with(b"HTTP/1.1 200"));
+        drop(pending);
+        thread::sleep(Duration::from_millis(100));
+        let (_stream, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        assert_eq!(srv.hub().connected_count(), 1);
+    }
+
+    #[test]
+    fn eight_listeners_receive_realtime_audio_and_rejoin() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut readers = Vec::new();
+        for _ in 0..crate::hub::MAX_CLIENTS {
+            readers.push(connect_ws(srv.port(), "/ws?t=TOK42").0);
+        }
+        let mut ninth = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        ninth.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        ninth.write_all(b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+        let mut denied = String::new();
+        ninth.read_to_string(&mut denied).unwrap();
+        assert!(denied.starts_with("HTTP/1.1 503"));
+        let frames = 300;
+        let handles: Vec<_> = readers.into_iter().map(|mut reader| thread::spawn(move || {
+            for expected in 1..=frames {
+                let f = proto::read_ws_frame(&mut reader, 4096).unwrap();
+                assert_eq!(f.payload[0], proto::MSG_AUDIO);
+                assert_eq!(u32::from_le_bytes(f.payload[1..5].try_into().unwrap()), expected);
+                assert_eq!(f.payload.len(), 1938);
+            }
+        })).collect();
+        let start = Instant::now();
+        let pcm = vec![0u8; 1920]; // 10ms of stereo 48kHz PCM
+        for i in 0..frames {
+            srv.hub().push_audio_frame(&pcm, proto::now_epoch_ms());
+            thread::sleep((start + Duration::from_millis((i as u64 + 1) * 10)).saturating_duration_since(Instant::now()));
+        }
+        for h in handles { h.join().unwrap(); }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while srv.hub().connected_count() != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(srv.hub().connected_count(), 0);
+        let (_new, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        assert_eq!(srv.hub().connected_count(), 1);
+    }
+
+    #[test]
+    fn delayed_frame_fragments_keep_clock_sync() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let (mut client, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        let mut ping = [0u8; 9];
+        ping[0] = proto::MSG_CLOCK_PING;
+        ping[1..].copy_from_slice(&1234u64.to_le_bytes());
+        let frame = proto::encode_ws_frame_masked(true, proto::OP_BINARY, &ping, [1,2,3,4]);
+        client.get_mut().write_all(&frame[..1]).unwrap();
+        thread::sleep(Duration::from_millis(1250));
+        client.get_mut().write_all(&frame[1..]).unwrap();
+        let pong = proto::read_ws_frame(&mut client, 4096).unwrap();
+        assert_eq!(pong.opcode, proto::OP_BINARY);
+        assert_eq!(pong.payload[0], proto::MSG_CLOCK_PONG);
+        assert_eq!(u64::from_le_bytes(pong.payload[1..9].try_into().unwrap()), 1234);
+    }
+
+    #[test]
+    fn oversized_complete_http_head_is_rejected() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut req = b"GET /health HTTP/1.1\r\nHost: localhost\r\nX-Padding: ".to_vec();
+        req.resize(MAX_HTTP_HEAD + 1, b'x');
+        req.extend_from_slice(b"\r\n\r\n");
+        stream.write_all(&req).unwrap();
+        let mut response = Vec::new();
+        let _ = stream.read_to_end(&mut response);
+        assert!(!response.starts_with(b"HTTP/1.1 200"), "oversized head accepted");
     }
 
     #[test]

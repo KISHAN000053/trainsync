@@ -222,6 +222,15 @@ pub fn encode_ws_close(code: u16, reason: &str) -> Vec<u8> {
 
 /// Reads and unmasks (if masked) one WebSocket frame from `reader`.
 pub fn read_ws_frame<R: Read>(reader: &mut R, max_payload: usize) -> io::Result<WsFrame> {
+    read_ws_frame_inner(reader, max_payload, false)
+}
+
+/// Client frames must be masked; the server only supports complete data messages.
+pub fn read_client_ws_frame<R: Read>(reader: &mut R, max_payload: usize) -> io::Result<WsFrame> {
+    read_ws_frame_inner(reader, max_payload, true)
+}
+
+fn read_ws_frame_inner<R: Read>(reader: &mut R, max_payload: usize, client: bool) -> io::Result<WsFrame> {
     let mut hdr = [0u8; 2];
     reader.read_exact(&mut hdr)?;
 
@@ -233,6 +242,10 @@ pub fn read_ws_frame<R: Read>(reader: &mut R, max_payload: usize) -> io::Result<
     let opcode = hdr[0] & 0x0F;
     let masked = (hdr[1] & 0x80) != 0;
     let len7 = hdr[1] & 0x7F;
+    if client && (!masked || !fin || !matches!(opcode, OP_BINARY | OP_TEXT | OP_CLOSE | OP_PING | OP_PONG)
+        || (opcode >= OP_CLOSE && len7 > 125)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported or invalid client frame"));
+    }
 
     let payload_len: usize = match len7 {
         0..=125 => len7 as usize,

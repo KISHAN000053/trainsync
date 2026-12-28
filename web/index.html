@@ -841,8 +841,10 @@
       function unlockMobileAudio() {
         ensureAudioContext(state.streamSampleRate || 48000);
         const ctx = state.audioCtx;
-        if (ctx.state === 'suspended') {
+        if (ctx.state !== 'running') {
           ctx.resume().catch(() => {});
+          state.droppedFrames += 1;
+          return;
         }
         // Play 1-sample silent buffer inside user gesture for iOS Safari unlock
         try {
@@ -933,7 +935,7 @@
           const localHostEmitPerfMs = hostTsMs - state.clockOffsetMs;
           const ageSec = (perfNowMs - localHostEmitPerfMs) / 1000;
           // Discard frames that are already stale after a coach Wi-Fi stall (> target + 25ms)
-          if (ageSec > targetBufferSec + 0.025) {
+          if (!Number.isFinite(ageSec) || ageSec < -0.25 || ageSec > targetBufferSec + 0.025) {
             state.droppedFrames += 1;
             return;
           }
@@ -982,6 +984,11 @@
           }
         }
 
+        if (state.activeSources.size >= 128 || state.nextPlayTime > now + 0.75) {
+          stopAllScheduledAudio();
+          state.droppedFrames += 1;
+          return;
+        }
         const audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
         const channelArrays = new Array(channels);
         for (let ch = 0; ch < channels; ch++) {
@@ -1136,6 +1143,8 @@
           tokenBox.hidden = true;
           state.reconnectAttempt = 0;
           state.bestRttMs = Infinity;
+          state.clockOffsetMs = null;
+          state.rttMs = null;
           state.lastSeq = null;
           setStatus('synced', state.muted ? 'Connected (Muted)' : 'Synced and streaming audio');
           sendClockPing();
@@ -1181,15 +1190,14 @@
         };
 
         ws.onclose = () => {
-          if (state.ws === ws) {
-            state.ws = null;
-          }
+          if (state.ws !== ws) return;
+          state.ws = null;
           clearTimers();
           stopAllScheduledAudio();
           if (state.joined) {
             if (!state.wsHadOpen) {
               checkTokenMismatch().then((isForbidden) => {
-                if (!state.joined) return;
+                if (!state.joined || state.ws !== null || state.reconnectTimer !== null) return;
                 if (isForbidden) {
                   tokenBox.hidden = false;
                   setStatus('disconnected', 'Room code required or invalid — check host phone');
@@ -1294,6 +1302,7 @@
         releaseWakeLock();
 
         state.muted = false;
+        updateGain(false);
         updateMuteButton();
 
         activeControls.hidden = true;

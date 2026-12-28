@@ -3,15 +3,21 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import assert from 'node:assert/strict';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const HTML_PATH = path.join(ROOT, 'web', 'index.html');
 
-// Physical Bluetooth A2DP latencies on typical train earbuds (ms)
+// Assumed Bluetooth A2DP latencies for modeling, not physical measurements (ms)
 const HOST_BT_LATENCY_MS = 185;
 const FRIEND_BT_LATENCY_MS = 205;
 
 const html = fs.readFileSync(HTML_PATH, 'utf8');
+let seed = 0x42cafe99;
+function jitterRandom() {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed / 0x100000000;
+}
 
 function spawnHost(token, totalFrames, waitClients) {
   return new Promise((resolve, reject) => {
@@ -112,7 +118,7 @@ class VirtualFriendPhone {
 
         // Monotonic FIFO TCP delivery: packets never reorder, but stall & burst on interference!
         const nowPerf = performance.now();
-        let propMs = this.baseRttMs / 2 + Math.random() * this.jitterMs;
+        let propMs = this.baseRttMs / 2 + jitterRandom() * this.jitterMs;
         if (type === 0x01) {
           const seq = dv.getUint32(1, true);
           if (this.spikeAtFrame && seq === this.spikeAtFrame) {
@@ -136,7 +142,11 @@ class VirtualFriendPhone {
     const dv = new DataView(buf);
     dv.setUint8(0, 0x02);
     dv.setBigUint64(1, BigInt(Math.round(performance.now())), true);
-    this.ws.send(buf);
+    // Model outbound propagation too; this is still a scheduler model,
+    // not an actual shaped TCP connection or physical Bluetooth measurement.
+    setTimeout(() => {
+      if (!this.closed && this.ws?.readyState === WebSocket.OPEN) this.ws.send(buf);
+    }, this.baseRttMs / 2);
   }
 
   handlePacket(dv, byteLength) {
@@ -174,7 +184,7 @@ class VirtualFriendPhone {
       if (hostTsMs > 0 && this.clockOffsetMs !== null) {
         const localHostEmitPerfMs = hostTsMs - this.clockOffsetMs;
         const ageSec = (perfNowMs - localHostEmitPerfMs) / 1000;
-        if (ageSec > targetBufferSec + 0.025) {
+        if (!Number.isFinite(ageSec) || ageSec < -0.25 || ageSec > targetBufferSec + 0.025) {
           this.droppedFrames++;
           return;
         }
@@ -204,7 +214,7 @@ class VirtualFriendPhone {
       const startAtSec = this.nextPlayTimeSec;
       this.nextPlayTimeSec = startAtSec + chunkDurSec;
 
-      const scheduledPerfMs = this.audioClockBasePerf + startAtSec * 1000;
+      const scheduledPerfMs = this.audioClockBasePerf + startAtSec * 1000 / this.crystalDriftRatio;
       const estimatedHostSchedMs = scheduledPerfMs + (this.clockOffsetMs ?? 0);
       const friendEarHostClockMs = estimatedHostSchedMs + this.btLatencyMs;
       const hostEarHostClockMs = hostTsMs + HOST_BT_LATENCY_MS;
@@ -257,6 +267,7 @@ async function run() {
     btLatencyMs: FRIEND_BT_LATENCY_MS,
   });
 
+  try {
   await Promise.all([phoneB.connect(), phoneC.connect()]);
 
   // Test HTTP /check endpoint (invalid vs valid token) as well
@@ -264,6 +275,8 @@ async function run() {
   const okCheck = await fetch(`http://127.0.0.1:${host.port}/check?t=${host.token}`);
   console.log(`Auth probe: /check?t=BAD -> ${badCheck.status}, /check?t=${host.token} -> ${okCheck.status}`);
 
+  assert.equal(badCheck.status, 403);
+  assert.equal(okCheck.status, 200);
   await new Promise((r) => setTimeout(r, 5200));
 
   for (const p of [phoneB, phoneC]) {
@@ -278,11 +291,18 @@ async function run() {
     console.log(`  Ear skew vs Host Buds A (early avg): ${avg(early).toFixed(1)} ms`);
     console.log(`  Ear skew vs Host Buds A (after spike avg): ${avg(late).toFixed(1)} ms`);
     console.log(`  Ear skew range: [${min.toFixed(1)} ms .. ${max.toFixed(1)} ms], Recovery drift delta: ${(avg(late) - avg(early)).toFixed(1)} ms`);
-    p.close();
+    assert(p.framesReceived >= totalFrames * 0.9, p.name + ' insufficient packets');
+    assert(skews.length >= p.framesReceived * 0.85, p.name + ' excessive drop');
+    assert(Number.isFinite(min) && Number.isFinite(max), p.name + ' invalid skew');
+    assert(Math.abs(avg(late) - avg(early)) < 80, p.name + ' did not recover after stall');
   }
-
-  host.child.stdin.write('\n');
-  host.child.kill();
+  console.log('Modeled recovery gates passed (not physical latency verification).');
+  } finally {
+    phoneB.close();
+    phoneC.close();
+    host.child.stdin.end('\n');
+    host.child.kill();
+  }
 }
 
 run().catch((e) => {
