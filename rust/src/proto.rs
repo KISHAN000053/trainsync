@@ -415,6 +415,22 @@ mod tests {
     }
 
     #[test]
+    fn client_control_frames_are_strict_and_payload_bounded() {
+        let mask = [1,2,3,4];
+        for bad in [
+            encode_ws_binary(&[0x02;9]),
+            encode_ws_frame_masked(false, OP_PING, b"ping", mask),
+            encode_ws_frame_masked(true, OP_PING, &[0;126], mask),
+            encode_ws_frame_masked(true, 0xB, b"bad", mask),
+            encode_ws_frame_masked(true, OP_BINARY, &[0;257], mask),
+        ] {
+            assert!(read_client_ws_frame(&mut Cursor::new(bad), 256).is_err());
+        }
+        let valid = encode_ws_frame_masked(true, OP_PING, b"ping", mask);
+        assert_eq!(read_client_ws_frame(&mut Cursor::new(valid), 256).unwrap().payload, b"ping");
+    }
+
+    #[test]
     fn audio_packet_and_ws_frame_match() {
         let pcm = [1u8, 2, 3, 4, 5, 6];
         let pkt = build_audio_packet(42, 1_700_000_000_123, 48_000, 2, &pcm);

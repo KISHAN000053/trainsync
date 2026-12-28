@@ -1,6 +1,6 @@
 use std::io::{self, Cursor, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -14,6 +14,8 @@ const MAX_WS_CLIENT_PAYLOAD: usize = 65_536;
 const MAX_CONNECTIONS: usize = crate::hub::MAX_CLIENTS + 16;
 const HEADER_DEADLINE: Duration = Duration::from_secs(3);
 const FRAME_DEADLINE: Duration = Duration::from_secs(3);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+const PEER_TIMEOUT_MS: u64 = 15_000;
 
 struct ConnectionPermit(Arc<AtomicUsize>);
 impl Drop for ConnectionPermit {
@@ -389,14 +391,16 @@ fn handle_connection(
             let writer_stream = Arc::clone(&write_stream);
             let writer_slot = Arc::clone(&slot);
             let writer_running = Arc::clone(&running);
+            let last_seen = Arc::new(AtomicU64::new(proto::now_epoch_ms()));
+            let writer_seen = Arc::clone(&last_seen);
             let writer_handle = thread::Builder::new()
                 .name(format!("trainsync-w-{}", slot.id))
                 .spawn(move || {
-                    ws_writer_loop(writer_stream, writer_slot, writer_running);
+                    ws_writer_loop(writer_stream, writer_slot, writer_running, writer_seen);
                 });
 
             let mut reader = Cursor::new(req.leftover).chain(stream.try_clone().unwrap_or(stream));
-            ws_reader_loop(&mut reader, &write_stream, &slot, &running);
+            ws_reader_loop(&mut reader, &write_stream, &slot, &running, &last_seen);
 
             slot.close();
             if let Ok(ws) = write_stream.lock() {
@@ -413,43 +417,36 @@ fn handle_connection(
     }
 }
 
-fn ws_writer_loop(write_stream: Arc<Mutex<TcpStream>>, slot: Arc<ClientSlot>, running: Arc<AtomicBool>) {
+fn ws_writer_loop(
+    write_stream: Arc<Mutex<TcpStream>>,
+    slot: Arc<ClientSlot>,
+    running: Arc<AtomicBool>,
+    last_seen: Arc<AtomicU64>,
+) {
     let wait_dur = Duration::from_millis(500);
-    let mut idle_ticks = 0u32;
+    let mut last_ping = Instant::now();
     while running.load(Ordering::Acquire) {
+        if proto::now_epoch_ms().saturating_sub(last_seen.load(Ordering::Acquire)) > PEER_TIMEOUT_MS {
+            break;
+        }
+        // Heartbeat even during playback; an idle-only ping never detects a dead listener
+        // when the host keeps broadcasting.
+        if last_ping.elapsed() >= HEARTBEAT_INTERVAL {
+            last_ping = Instant::now();
+            let ping = proto::encode_ws_ping(b"hb");
+            let mut stream = write_stream.lock().unwrap_or_else(|e| e.into_inner());
+            if stream.write_all(&ping).is_err() { break; }
+        }
         match slot.pop_frame_wait(wait_dur) {
             Ok(Some(frame)) => {
-                idle_ticks = 0;
                 let res = {
-                    let mut stream = match write_stream.lock() {
-                        Ok(g) => g,
-                        Err(e) => e.into_inner(),
-                    };
+                    let mut stream = write_stream.lock().unwrap_or_else(|e| e.into_inner());
                     stream.write_all(&frame)
                 };
-                if res.is_err() {
-                    break;
-                }
+                if res.is_err() { break; }
                 slot.mark_sent();
             }
-            Ok(None) => {
-                idle_ticks += 1;
-                // Send lightweight WS heartbeat every ~5s of silence so dead sockets don't hold slots.
-                if idle_ticks >= 10 {
-                    idle_ticks = 0;
-                    let ping = proto::encode_ws_ping(b"hb");
-                    let res = {
-                        let mut stream = match write_stream.lock() {
-                            Ok(g) => g,
-                            Err(e) => e.into_inner(),
-                        };
-                        stream.write_all(&ping)
-                    };
-                    if res.is_err() {
-                        break;
-                    }
-                }
-            }
+            Ok(None) => {}
             Err(()) => break,
         }
     }
@@ -492,11 +489,14 @@ fn ws_reader_loop<R: Read>(
     write_stream: &Arc<Mutex<TcpStream>>,
     slot: &Arc<ClientSlot>,
     running: &Arc<AtomicBool>,
+    last_seen: &AtomicU64,
 ) {
     while running.load(Ordering::Acquire) && !slot.is_closed() {
         let mut frame_reader = FrameRead { reader, started: None };
         match proto::read_client_ws_frame(&mut frame_reader, MAX_WS_CLIENT_PAYLOAD) {
-            Ok(frame) => match frame.opcode {
+            Ok(frame) => {
+                last_seen.store(proto::now_epoch_ms(), Ordering::Release);
+                match frame.opcode {
                 proto::OP_BINARY => {
                     if let Some(pong_pkt) = proto::build_clock_sync_pong(&frame.payload, proto::now_epoch_ms()) {
                         let ws_pong = proto::encode_ws_binary(&pong_pkt);
@@ -528,6 +528,7 @@ fn ws_reader_loop<R: Read>(
                 }
                 proto::OP_TEXT | proto::OP_PONG | proto::OP_CONTINUATION => {}
                 _ => break,
+                }
             },
             Err(err) if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::TimedOut => {
                 continue;
@@ -701,6 +702,42 @@ mod tests {
         assert_eq!(srv.hub().connected_count(), 0);
         let (_new, _) = connect_ws(srv.port(), "/ws?t=TOK42");
         assert_eq!(srv.hub().connected_count(), 1);
+    }
+
+    #[test]
+    fn slow_socket_does_not_block_fast_peer() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let (_slow, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        let (mut fast, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        let frames = 1600u32;
+        let reader = thread::spawn(move || {
+            let mut last_seq = 0;
+            let mut received = 0;
+            loop {
+                let f = proto::read_ws_frame(&mut fast, 32768).unwrap();
+                if f.opcode == proto::OP_PING {
+                    fast.get_mut().write_all(&proto::encode_ws_frame_masked(true, proto::OP_PONG, &f.payload, [1,2,3,4])).unwrap();
+                    continue;
+                }
+                let seq = u32::from_le_bytes(f.payload[1..5].try_into().unwrap());
+                assert!(seq > last_seq);
+                last_seq = seq;
+                received += 1;
+                if seq == frames { break; }
+            }
+            received
+        });
+        // Intentional accelerated pressure: 26MB, much faster than real 1920-byte/10ms PCM.
+        let payload = vec![0u8; 16_384];
+        let started = Instant::now();
+        for i in 1..=frames {
+            srv.hub().push_audio_frame(&payload, proto::now_epoch_ms());
+            thread::sleep((started + Duration::from_millis(i as u64 * 2)).saturating_duration_since(Instant::now()));
+        }
+        assert!(started.elapsed() < Duration::from_secs(7), "host was blocked by slow peer");
+        assert!(reader.join().unwrap() > frames * 9 / 10);
+        let stats = srv.hub().snapshot_stats();
+        assert!(stats.clients.iter().find(|c| c.id == 1).map_or(true, |c| c.frames_dropped > 0));
     }
 
     #[test]
