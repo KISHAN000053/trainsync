@@ -57,7 +57,7 @@ flowchart LR
 
 The automated model connects to the real local Rust server, but **simulates** the listener scheduling and assumed Bluetooth delay (185 ms and 205 ms). It injects 150–160 ms stalls, jitter and 500 ppm clock drift. It is not a measured real phone/hotspot/Bluetooth latency test.
 
-The model is seeded and fails on insufficient packet reception, excessive simulated playback drops, invalid measurements, or failure to recover after a stall. Rust integration tests also exercise eight simultaneous real TCP/WebSocket connections (300 10ms stereo PCM frames per listener), rejection of a ninth listener and reconnection after a disconnect.
+The short model is seeded and fails on insufficient packet reception, excessive simulated playback drops, invalid measurements, or failure to recover after a stall. A second test, `scripts/sim_long_duration.mjs`, runs the actual browser scheduler over 30 virtual minutes per listener with ±500 ppm clock drift, repeated 350 ms stalls, and 6→50→15 ms RTT roaming; it gates playback retention, timing error, scheduled source count and future-timestamp rejection. Rust integration tests also exercise eight simultaneous real TCP/WebSocket connections (300 10ms stereo PCM frames per listener), rejection of a ninth listener and reconnection after a disconnect.
 
 For physical release acceptance, verify two actual phones with different earbuds, screen lock, host capture permission revocation, rapid source switches, hotspot disconnect/rejoin, and a 30-minute ride. Record battery use and audio sync; do not infer these numbers from the scheduler model. Uncompressed PCM uses about 1.54 Mbps per listener (12.3 Mbps for eight, plus protocol overhead).
 ---
@@ -92,6 +92,8 @@ bash scripts/build_apk.sh
 
 # Run the 2-phone / 2-earbud virtual train simulation
 node scripts/sim_train_world.mjs
+# 30-minute virtual-time test of the actual listener scheduler
+node scripts/sim_long_duration.mjs
 ```
 
 CI APKs use the separate package ID `com.trainsync.app.test`, the launcher label **TrainSync Test** and a disposable test signing key. Install alongside the original instead of uninstalling it; stop the original TrainSync sharing server before starting the test host because both use port 8765. Official releases require the owner’s original protected signing key. The workflow verifies ELF load alignment, APK ZIP alignment and signature before uploading a test artifact.

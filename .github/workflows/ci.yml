@@ -17,6 +17,7 @@ jobs:
       - run: cargo test --locked --manifest-path rust/Cargo.toml
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml
       - run: node scripts/sim_train_world.mjs
+      - run: node scripts/sim_long_duration.mjs
 
   android-arm64:
     runs-on: ubuntu-24.04
