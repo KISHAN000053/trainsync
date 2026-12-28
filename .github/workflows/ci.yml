@@ -65,3 +65,15 @@ jobs:
             dist/TrainSync-arm64.apk
             dist/TrainSync-arm64.apk.sha256
           if-no-files-found: error
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python scripts/verify_listener.py
