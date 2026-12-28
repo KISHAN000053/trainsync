@@ -196,7 +196,11 @@ public class AudioShareService extends Service {
         mediaProjection.registerCallback(projectionCallback, mainHandler);
 
         updateState(true, MODE_CAPTURE, "Streaming App Audio");
-        startWorker("TrainSync-Capture", active -> runCaptureLoop(activeProjection, active));
+        startWorker("TrainSync-Capture", new WorkerTask() {
+            @Override public void run(AtomicBoolean active) {
+                runCaptureLoop(activeProjection, active);
+            }
+        });
     }
 
     private void startFileMode(final Uri fileUri) {
@@ -210,7 +214,11 @@ public class AudioShareService extends Service {
         }
 
         updateState(true, MODE_FILE, "Streaming Local File");
-        startWorker("TrainSync-File", active -> runFileLoop(fileUri, active));
+        startWorker("TrainSync-File", new WorkerTask() {
+            @Override public void run(AtomicBoolean active) {
+                runFileLoop(fileUri, active);
+            }
+        });
     }
 
     private void startToneMode() {
@@ -218,7 +226,11 @@ public class AudioShareService extends Service {
         startForegroundTyped(notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
 
         updateState(true, MODE_TONE, "Streaming 440 Hz Test Tone");
-        startWorker("TrainSync-Tone", this::runToneLoop);
+        startWorker("TrainSync-Tone", new WorkerTask() {
+            @Override public void run(AtomicBoolean active) {
+                runToneLoop(active);
+            }
+        });
     }
 
     private void startForegroundTyped(Notification notif, int fgsType) {
@@ -422,7 +434,7 @@ public class AudioShareService extends Service {
                 long monoMs = baseEpochMs + (SystemClock.elapsedRealtime() - baseElapsedMs);
                 NativeBridge.pushAudioFrame(frame, FRAME_BYTES, monoMs);
                 if (track != null) {
-                    track.write(frame, 0, FRAME_BYTES, AudioTrack.WRITE_NON_BLOCKING);
+                    writeHostPcm(track, frame, active);
                 }
 
                 nextTickNs += 10_000_000L;
@@ -578,6 +590,20 @@ public class AudioShareService extends Service {
         }
     }
 
+    // AudioTrack nonblocking writes may accept only part of a frame. Retry the
+    // remainder within the 10ms pacing budget, never stall remote playback indefinitely.
+    private static void writeHostPcm(AudioTrack track, byte[] frame, AtomicBoolean active) {
+        final long deadlineNs = System.nanoTime() + 6_000_000L;
+        int offset = 0;
+        while (offset < frame.length && active.get()) {
+            int written = track.write(frame, offset, frame.length - offset, AudioTrack.WRITE_NON_BLOCKING);
+            if (written < 0) return;
+            offset += written;
+            if (offset == frame.length || System.nanoTime() >= deadlineNs) return;
+            if (written == 0) sleepUntilNs(System.nanoTime() + 1_000_000L);
+        }
+    }
+
     private void releaseAudioTrack(AudioTrack track) {
         if (track != null) {
             try {
@@ -671,7 +697,7 @@ public class AudioShareService extends Service {
             long monoMs = baseEpochMs + (SystemClock.elapsedRealtime() - baseElapsedMs);
             NativeBridge.pushAudioFrame(frame, FRAME_BYTES, monoMs);
             if (hostTrack != null) {
-                hostTrack.write(frame, 0, FRAME_BYTES, AudioTrack.WRITE_NON_BLOCKING);
+                writeHostPcm(hostTrack, frame, active);
             }
             bb.clear();
             sampleCount = 0;

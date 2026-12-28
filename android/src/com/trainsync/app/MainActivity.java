@@ -196,6 +196,10 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_copy_link).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (currentShareUrl.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Enable hotspot and refresh first", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {
                     cm.setPrimaryClip(ClipData.newPlainText("TrainSync Link", currentShareUrl));
@@ -207,6 +211,10 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_share_link).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (currentShareUrl.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Enable hotspot and refresh first", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 Intent send = new Intent(Intent.ACTION_SEND);
                 send.setType("text/plain");
                 send.putExtra(Intent.EXTRA_SUBJECT, "TrainSync Audio Link");
@@ -391,7 +399,11 @@ public class MainActivity extends Activity {
         String ip = getBestLocalIpAddress();
         if (ip == null) {
             tvIpNote.setVisibility(View.VISIBLE);
-            ip = "192.168.43.1";
+            currentShareUrl = "";
+            lastQrUrl = "";
+            tvShareUrl.setText("Enable hotspot and refresh");
+            ivQrCode.setImageBitmap(null);
+            return;
         } else {
             tvIpNote.setVisibility(View.GONE);
         }

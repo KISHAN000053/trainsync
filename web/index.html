@@ -843,10 +843,8 @@
       function unlockMobileAudio() {
         ensureAudioContext(state.streamSampleRate || 48000);
         const ctx = state.audioCtx;
-        if (ctx.state !== 'running') {
+        if (ctx.state === 'suspended') {
           ctx.resume().catch(() => {});
-          state.droppedFrames += 1;
-          return;
         }
         // Play 1-sample silent buffer inside user gesture for iOS Safari unlock
         try {
@@ -920,8 +918,11 @@
         state.framesReceived += 1;
 
         const ctx = state.audioCtx;
-        if (ctx.state === 'suspended') {
+        if (ctx.state !== 'running') {
           ctx.resume().catch(() => {});
+          stopAllScheduledAudio();
+          state.droppedFrames += 1;
+          return;
         }
 
         const now = ctx.currentTime;
