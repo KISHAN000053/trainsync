@@ -52,7 +52,6 @@ public class MainActivity extends Activity {
 
     private static final String KEY_TOKEN = "room_token";
     private static final String KEY_EXPLICIT_STOP = "explicit_stop";
-    private static final String PREFS_NAME = "trainsync_prefs";
     private static final String TOKEN_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     private TextView tvStatus;
@@ -110,15 +109,9 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        if (roomToken == null || roomToken.isEmpty()) {
-            roomToken = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TOKEN, null);
-        }
-        if (roomToken == null || roomToken.isEmpty()) {
-            roomToken = generateToken(6);
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_TOKEN, roomToken)
-                    .apply();
+        if (!serverRunning) {
+            // New process/room gets a fresh invite. Activity recreation of a running room preserves it.
+            roomToken = generateToken(12);
         }
 
         bindViews();
@@ -203,6 +196,10 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_copy_link).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (currentShareUrl.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Enable hotspot and refresh first", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {
                     cm.setPrimaryClip(ClipData.newPlainText("TrainSync Link", currentShareUrl));
@@ -214,6 +211,10 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_share_link).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (currentShareUrl.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Enable hotspot and refresh first", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 Intent send = new Intent(Intent.ACTION_SEND);
                 send.setType("text/plain");
                 send.putExtra(Intent.EXTRA_SUBJECT, "TrainSync Audio Link");
@@ -233,7 +234,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 explicitlyStopped = false;
-                ensureServerStarted();
+                if (!ensureServerStarted()) return;
                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 picker.addCategory(Intent.CATEGORY_OPENABLE);
                 picker.setType("*/*");
@@ -251,7 +252,7 @@ public class MainActivity extends Activity {
                     stopSharingAudioOnly();
                 } else {
                     explicitlyStopped = false;
-                    ensureServerStarted();
+                    if (!ensureServerStarted()) return;
                     Intent svc = new Intent(MainActivity.this, AudioShareService.class);
                     svc.setAction(AudioShareService.ACTION_START_TONE);
                     startForegroundService(svc);
@@ -274,7 +275,7 @@ public class MainActivity extends Activity {
             return;
         }
         explicitlyStopped = false;
-        ensureServerStarted();
+        if (!ensureServerStarted()) return;
         MediaProjectionManager mpm =
                 (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (mpm != null) {
@@ -302,16 +303,18 @@ public class MainActivity extends Activity {
             }
             serverRunning = false;
         }
+        roomToken = generateToken(12);
+        updateShareLinkAndQr();
         refreshStatsAndUi();
     }
 
-    private void ensureServerStarted() {
+    private boolean ensureServerStarted() {
         try {
             if (NativeBridge.isServerRunning()) {
                 String active = NativeBridge.getActiveToken();
                 if (active != null && active.equals(roomToken)) {
                     serverRunning = true;
-                    return;
+                    return true;
                 }
             }
             boolean ok = NativeBridge.startServer(SERVER_PORT, roomToken, SAMPLE_RATE, CHANNELS);
@@ -323,6 +326,10 @@ public class MainActivity extends Activity {
             Log.e(TAG, "Failed to start native server", t);
             serverRunning = false;
         }
+        if (!serverRunning) {
+            Toast.makeText(this, "Could not start local sharing server", Toast.LENGTH_LONG).show();
+        }
+        return serverRunning;
     }
 
     private void requestInitialPermissions() {
@@ -363,7 +370,7 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_CAPTURE) {
             if (resultCode == RESULT_OK && data != null) {
                 explicitlyStopped = false;
-                ensureServerStarted();
+                if (!ensureServerStarted()) return;
                 Intent svc = new Intent(this, AudioShareService.class);
                 svc.setAction(AudioShareService.ACTION_START_CAPTURE);
                 svc.putExtra(AudioShareService.EXTRA_RESULT_CODE, resultCode);
@@ -379,7 +386,7 @@ public class MainActivity extends Activity {
                 } catch (SecurityException ignored) {
                 }
                 explicitlyStopped = false;
-                ensureServerStarted();
+                if (!ensureServerStarted()) return;
                 Intent svc = new Intent(this, AudioShareService.class);
                 svc.setAction(AudioShareService.ACTION_START_FILE);
                 svc.putExtra(AudioShareService.EXTRA_FILE_URI, fileUri.toString());
@@ -392,7 +399,11 @@ public class MainActivity extends Activity {
         String ip = getBestLocalIpAddress();
         if (ip == null) {
             tvIpNote.setVisibility(View.VISIBLE);
-            ip = "192.168.43.1";
+            currentShareUrl = "";
+            lastQrUrl = "";
+            tvShareUrl.setText("Enable hotspot and refresh");
+            ivQrCode.setImageBitmap(null);
+            return;
         } else {
             tvIpNote.setVisibility(View.GONE);
         }
@@ -591,7 +602,7 @@ public class MainActivity extends Activity {
                 }
                 String name = nif.getName() != null ? nif.getName().toLowerCase() : "";
                 for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
-                    if (addr.isLoopbackAddress() || !(addr instanceof Inet4Address)) {
+                    if (addr.isLoopbackAddress() || !(addr instanceof Inet4Address) || !addr.isSiteLocalAddress()) {
                         continue;
                     }
                     String ip = addr.getHostAddress();

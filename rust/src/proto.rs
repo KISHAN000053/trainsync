@@ -1,5 +1,6 @@
 use std::io::{self, Read};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -23,13 +24,16 @@ pub struct WsFrame {
     pub payload: Vec<u8>,
 }
 
-/// Returns current UNIX epoch time in milliseconds.
+/// Process-wide monotonic clock anchored once to UNIX epoch milliseconds.
+/// Audio emission and clock replies use the same domain even after wall-clock adjustments.
 #[inline]
 pub fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    static ORIGIN: OnceLock<(Instant, u64)> = OnceLock::new();
+    let (instant, epoch) = ORIGIN.get_or_init(|| (
+        Instant::now(),
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+    ));
+    epoch.saturating_add(instant.elapsed().as_millis() as u64)
 }
 
 /// Pure-Rust SHA-1 (FIPS 180-4) used exclusively for RFC 6455 Sec-WebSocket-Accept.
@@ -222,6 +226,15 @@ pub fn encode_ws_close(code: u16, reason: &str) -> Vec<u8> {
 
 /// Reads and unmasks (if masked) one WebSocket frame from `reader`.
 pub fn read_ws_frame<R: Read>(reader: &mut R, max_payload: usize) -> io::Result<WsFrame> {
+    read_ws_frame_inner(reader, max_payload, false)
+}
+
+/// Client frames must be masked; the server only supports complete data messages.
+pub fn read_client_ws_frame<R: Read>(reader: &mut R, max_payload: usize) -> io::Result<WsFrame> {
+    read_ws_frame_inner(reader, max_payload, true)
+}
+
+fn read_ws_frame_inner<R: Read>(reader: &mut R, max_payload: usize, client: bool) -> io::Result<WsFrame> {
     let mut hdr = [0u8; 2];
     reader.read_exact(&mut hdr)?;
 
@@ -233,6 +246,10 @@ pub fn read_ws_frame<R: Read>(reader: &mut R, max_payload: usize) -> io::Result<
     let opcode = hdr[0] & 0x0F;
     let masked = (hdr[1] & 0x80) != 0;
     let len7 = hdr[1] & 0x7F;
+    if client && (!masked || !fin || !matches!(opcode, OP_BINARY | OP_TEXT | OP_CLOSE | OP_PING | OP_PONG)
+        || (opcode >= OP_CLOSE && len7 > 125)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported or invalid client frame"));
+    }
 
     let payload_len: usize = match len7 {
         0..=125 => len7 as usize,
@@ -395,6 +412,22 @@ mod tests {
         assert_eq!(c.opcode, OP_CLOSE);
         assert_eq!(&c.payload[..2], &1000u16.to_be_bytes());
         assert_eq!(&c.payload[2..], b"bye");
+    }
+
+    #[test]
+    fn client_control_frames_are_strict_and_payload_bounded() {
+        let mask = [1,2,3,4];
+        for bad in [
+            encode_ws_binary(&[0x02;9]),
+            encode_ws_frame_masked(false, OP_PING, b"ping", mask),
+            encode_ws_frame_masked(true, OP_PING, &[0;126], mask),
+            encode_ws_frame_masked(true, 0xB, b"bad", mask),
+            encode_ws_frame_masked(true, OP_BINARY, &[0;257], mask),
+        ] {
+            assert!(read_client_ws_frame(&mut Cursor::new(bad), 256).is_err());
+        }
+        let valid = encode_ws_frame_masked(true, OP_PING, b"ping", mask);
+        assert_eq!(read_client_ws_frame(&mut Cursor::new(valid), 256).unwrap().payload, b"ping");
     }
 
     #[test]

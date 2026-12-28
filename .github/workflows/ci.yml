@@ -1,0 +1,80 @@
+name: TrainSync CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cargo test --locked --manifest-path rust/Cargo.toml
+      - run: cargo build --locked --release --manifest-path rust/Cargo.toml
+      - run: node scripts/sim_train_world.mjs
+      - run: node scripts/sim_long_duration.mjs
+
+  android-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Resolve preinstalled Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK"
+          # NDK 28 was retired from runner images; use the newest preinstalled
+          # NDK >=28, not the default 27 or a download needing a new license.
+          mapfile -t ndks < <(find "$SDK/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
+          NDK=""
+          for candidate in "${ndks[@]}"; do
+            major="$(basename "$candidate" | cut -d. -f1)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 28 )); then
+              NDK="$candidate"; break
+            fi
+          done
+          test -n "$NDK"
+          test -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+          test -f "$SDK/platforms/android-34/android.jar"
+          test -x "$SDK/build-tools/35.0.0/zipalign"
+          echo "Using NDK $(basename "$NDK")"
+          echo "$SDK/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "ANDROID_JAR=$SDK/platforms/android-34/android.jar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" >> "$GITHUB_ENV"
+      - name: Build and verify test-signed APK
+        run: bash scripts/build_apk.sh
+      - name: Compute artifact checksum
+        run: sha256sum dist/TrainSync-arm64.apk > dist/TrainSync-arm64.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrainSync-arm64-test-signed
+          path: |
+            dist/TrainSync-arm64.apk
+            dist/TrainSync-arm64.apk.sha256
+          if-no-files-found: error
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python scripts/verify_listener.py

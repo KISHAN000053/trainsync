@@ -189,7 +189,7 @@
 
     .active-controls {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 10px;
     }
 
@@ -263,6 +263,7 @@
     }
 
     .metric-card {
+      min-width: 0;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
@@ -547,7 +548,7 @@
       </div>
 
       <div id="tokenBox" class="active-controls" hidden style="grid-template-columns: 1fr auto; margin-top: 2px;">
-        <input id="tokenInput" type="text" maxlength="16" placeholder="Enter 6-char room code" autocomplete="off" autocapitalize="characters" style="min-height:48px; border-radius:12px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); padding:0 12px; font-family:var(--mono); font-size:0.95rem; text-transform:uppercase;" />
+        <input id="tokenInput" type="text" maxlength="16" placeholder="Enter room code" autocomplete="off" autocapitalize="characters" style="min-height:48px; border-radius:12px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); padding:0 12px; font-family:var(--mono); font-size:0.95rem; text-transform:uppercase;" />
         <button id="tokenApplyBtn" class="btn-secondary" type="button" style="padding:0 16px; min-height:48px;">Join</button>
       </div>
 
@@ -558,7 +559,7 @@
       <div class="metric-card">
         <span class="metric-label">RTT Latency</span>
         <span id="metricRtt" class="metric-value">-- ms</span>
-        <span id="metricClockSub" class="metric-sub">Clock offset: --</span>
+        <span id="metricClockSub" class="metric-sub">Clock: waiting</span>
       </div>
 
       <div class="metric-card">
@@ -713,6 +714,7 @@
         ws: null,
         wsStatus: 'disconnected', // 'disconnected' | 'connecting' | 'synced'
         wsHadOpen: false,
+        socketGeneration: 0,
         tokenOverride: '',
         reconnectAttempt: 0,
         reconnectTimer: null,
@@ -739,6 +741,7 @@
 
         rttMs: null,
         bestRttMs: Infinity,
+        bestRttAtMs: 0,
         clockOffsetMs: null,
         emaSkewSec: 0
       };
@@ -899,11 +902,11 @@
         const frameCount = Math.floor(pcmBytes / bytesPerFrame);
         if (frameCount <= 0) return;
 
-        // Sequence tracking (ignore stale out-of-order duplicates unless server reset)
+        // A reconnect resets lastSeq. Within a socket, sequence gaps represent skipped PCM.
         if (state.lastSeq !== null) {
-          if (seq <= state.lastSeq && state.lastSeq - seq < 1000) {
-            return;
-          }
+          const delta = (seq - state.lastSeq) >>> 0;
+          if (delta === 0 || delta >= 0x80000000) return;
+          state.droppedFrames += delta - 1;
         }
         state.lastSeq = seq;
 
@@ -916,8 +919,11 @@
         state.framesReceived += 1;
 
         const ctx = state.audioCtx;
-        if (ctx.state === 'suspended') {
+        if (ctx.state !== 'running') {
           ctx.resume().catch(() => {});
+          stopAllScheduledAudio();
+          state.droppedFrames += 1;
+          return;
         }
 
         const now = ctx.currentTime;
@@ -933,7 +939,7 @@
           const localHostEmitPerfMs = hostTsMs - state.clockOffsetMs;
           const ageSec = (perfNowMs - localHostEmitPerfMs) / 1000;
           // Discard frames that are already stale after a coach Wi-Fi stall (> target + 25ms)
-          if (ageSec > targetBufferSec + 0.025) {
+          if (!Number.isFinite(ageSec) || ageSec < -0.25 || ageSec > targetBufferSec + 0.025) {
             state.droppedFrames += 1;
             return;
           }
@@ -982,6 +988,11 @@
           }
         }
 
+        if (state.activeSources.size >= 128 || state.nextPlayTime > now + 0.75) {
+          stopAllScheduledAudio();
+          state.droppedFrames += 1;
+          return;
+        }
         const audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
         const channelArrays = new Array(channels);
         for (let ch = 0; ch < channels; ch++) {
@@ -1049,11 +1060,16 @@
         state.rttMs = state.rttMs === null ? rtt : Math.round(state.rttMs * 0.65 + rtt * 0.35);
         const sampleOffset = serverNowMs - (clientTsMs + rtt / 2);
 
-        // Prefer lowest-RTT samples for clock offset accuracy
+        // Refresh the minimum RTT window after network roaming or sustained jitter.
+        if (recvMs - state.bestRttAtMs > 30000) state.bestRttMs = Infinity;
         if (state.clockOffsetMs === null || rtt <= state.bestRttMs + 6) {
-          state.bestRttMs = Math.min(state.bestRttMs, rtt);
+          const first = state.bestRttMs === Infinity;
+          if (rtt <= state.bestRttMs) {
+            state.bestRttMs = rtt;
+            state.bestRttAtMs = recvMs;
+          }
           state.clockOffsetMs =
-            state.clockOffsetMs === null
+            first || state.clockOffsetMs === null
               ? sampleOffset
               : state.clockOffsetMs * 0.7 + sampleOffset * 0.3;
         }
@@ -1102,6 +1118,7 @@
       function connectWebSocket() {
         if (!state.joined) return;
         clearTimers();
+        const generation = ++state.socketGeneration;
 
         if (state.ws) {
           try {
@@ -1136,6 +1153,8 @@
           tokenBox.hidden = true;
           state.reconnectAttempt = 0;
           state.bestRttMs = Infinity;
+          state.clockOffsetMs = null;
+          state.rttMs = null;
           state.lastSeq = null;
           setStatus('synced', state.muted ? 'Connected (Muted)' : 'Synced and streaming audio');
           sendClockPing();
@@ -1181,15 +1200,14 @@
         };
 
         ws.onclose = () => {
-          if (state.ws === ws) {
-            state.ws = null;
-          }
+          if (state.ws !== ws) return;
+          state.ws = null;
           clearTimers();
           stopAllScheduledAudio();
           if (state.joined) {
             if (!state.wsHadOpen) {
               checkTokenMismatch().then((isForbidden) => {
-                if (!state.joined) return;
+                if (!state.joined || state.socketGeneration !== generation || state.ws !== null || state.reconnectTimer !== null) return;
                 if (isForbidden) {
                   tokenBox.hidden = false;
                   setStatus('disconnected', 'Room code required or invalid — check host phone');
@@ -1275,6 +1293,7 @@
 
       function leaveAudio() {
         state.joined = false;
+        state.socketGeneration++;
         clearTimers();
 
         if (state.metricsTimer !== null) {
@@ -1294,6 +1313,7 @@
         releaseWakeLock();
 
         state.muted = false;
+        updateGain(false);
         updateMuteButton();
 
         activeControls.hidden = true;
@@ -1397,14 +1417,11 @@
       function renderLiveMetrics() {
         if (state.rttMs !== null && state.joined) {
           metricRtt.textContent = state.rttMs + ' ms';
-          const offsetTxt =
-            state.clockOffsetMs !== null
-              ? (state.clockOffsetMs >= 0 ? '+' : '') + Math.round(state.clockOffsetMs) + ' ms'
-              : '--';
-          metricClockSub.textContent = 'Clock offset: ' + offsetTxt;
+          // Internal offset relates two different time origins, not measured skew.
+          metricClockSub.textContent = state.clockOffsetMs !== null ? 'Clock: calibrated' : 'Clock: waiting';
         } else {
           metricRtt.textContent = '-- ms';
-          metricClockSub.textContent = 'Clock offset: --';
+          metricClockSub.textContent = 'Clock: waiting';
         }
 
         let bufMs = 0;
