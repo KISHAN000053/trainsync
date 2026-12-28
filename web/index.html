@@ -1,0 +1,1486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>TrainSync — Mobile Audio Receiver</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --surface-2: #1a2333;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent: #22d3ee;
+      --accent-glow: rgba(34, 211, 238, 0.25);
+      --green: #10b981;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --red: #f43f5e;
+      --red-bg: rgba(244, 63, 94, 0.14);
+      --radius: 16px;
+      --radius-sm: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      line-height: 1.4;
+      min-height: 100%;
+      overscroll-behavior-y: contain;
+    }
+
+    body {
+      padding: calc(16px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)) 16px;
+      display: flex;
+      justify-content: center;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 460px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px 6px 2px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 14px rgba(6, 182, 212, 0.35);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      transition: background 0.2s, color 0.2s, border-color 0.2s;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-dim);
+      flex-shrink: 0;
+    }
+
+    .status-badge.disconnected {
+      background: rgba(148, 163, 184, 0.08);
+      color: var(--text-muted);
+    }
+    .status-badge.disconnected .status-dot {
+      background: var(--text-dim);
+    }
+
+    .status-badge.connecting {
+      background: var(--amber-bg);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.3);
+    }
+    .status-badge.connecting .status-dot {
+      background: var(--amber);
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+
+    .status-badge.synced {
+      background: var(--green-bg);
+      color: #34d399;
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    .status-badge.synced .status-dot {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+      animation: pulse 2s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+
+    /* Primary Action Card */
+    .hero-card {
+      background: linear-gradient(180deg, #162032 0%, var(--surface) 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .btn-primary {
+      width: 100%;
+      min-height: 58px;
+      border: none;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #22d3ee 0%, #0ea5e9 55%, #2563eb 100%);
+      color: #04101d;
+      font-family: var(--font);
+      font-size: 1.08rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      box-shadow: 0 8px 24px rgba(14, 165, 233, 0.32);
+      transition: transform 0.1s ease, filter 0.15s ease, opacity 0.15s ease;
+      touch-action: manipulation;
+    }
+
+    .btn-primary:active {
+      transform: scale(0.985);
+      filter: brightness(0.94);
+    }
+
+    .active-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .active-controls[hidden],
+    .btn-primary[hidden] {
+      display: none;
+    }
+
+    .btn-secondary {
+      min-height: 52px;
+      border-radius: 13px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 0.96rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      touch-action: manipulation;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    }
+
+    .btn-secondary:active {
+      transform: scale(0.98);
+    }
+
+    .btn-secondary.muted {
+      background: var(--amber-bg);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fbbf24;
+    }
+
+    .btn-danger {
+      min-height: 52px;
+      border-radius: 13px;
+      border: 1px solid rgba(244, 63, 94, 0.32);
+      background: var(--red-bg);
+      color: #fda4af;
+      font-family: var(--font);
+      font-size: 0.96rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      touch-action: manipulation;
+      transition: background 0.15s, transform 0.1s;
+    }
+
+    .btn-danger:active {
+      transform: scale(0.98);
+    }
+
+    .hero-hint {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      text-align: center;
+      min-height: 1.1em;
+    }
+
+    /* Metrics Grid */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .metric-label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-dim);
+    }
+
+    .metric-value {
+      font-family: var(--mono);
+      font-size: 1.18rem;
+      font-weight: 700;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+
+    .metric-sub {
+      font-size: 0.73rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .buffer-bar-track {
+      margin-top: 4px;
+      height: 4px;
+      width: 100%;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+    }
+
+    .buffer-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 0.12s linear, background-color 0.2s;
+    }
+
+    /* Control Cards */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .card-readout {
+      font-family: var(--mono);
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .card-readout.boost {
+      color: #fbbf24;
+    }
+
+    /* Range Sliders */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 36px;
+      background: transparent;
+      cursor: pointer;
+      margin: 0;
+      touch-action: pan-y;
+    }
+
+    input[type="range"]:focus {
+      outline: none;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 3px solid var(--accent);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+      margin-top: -10px;
+      transition: transform 0.1s;
+    }
+
+    input[type="range"]:active::-webkit-slider-thumb {
+      transform: scale(1.12);
+    }
+
+    input[type="range"]::-moz-range-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 3px solid var(--accent);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+    }
+
+    .slider-scale {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.71rem;
+      color: var(--text-dim);
+      font-family: var(--mono);
+      margin-top: -6px;
+    }
+
+    .nudge-row {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .btn-nudge {
+      min-height: 44px;
+      border-radius: 11px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background 0.12s, transform 0.08s;
+    }
+
+    .btn-nudge:active {
+      transform: scale(0.96);
+      background: #233047;
+    }
+
+    .btn-reset {
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    .btn-reset:active {
+      background: var(--surface-2);
+    }
+
+    /* Segmented Control for Jitter Buffer Mode */
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      background: #0e141f;
+      padding: 4px;
+      border-radius: 13px;
+      border: 1px solid var(--border);
+    }
+
+    .seg-btn {
+      min-height: 46px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      touch-action: manipulation;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+
+    .seg-btn .seg-name {
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+
+    .seg-btn .seg-ms {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      opacity: 0.8;
+    }
+
+    .seg-btn.active {
+      background: var(--surface-2);
+      color: var(--accent);
+      border-color: rgba(34, 211, 238, 0.38);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+
+    .footer-note {
+      text-align: center;
+      font-size: 0.72rem;
+      color: var(--text-dim);
+      padding-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+            <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+          </svg>
+        </div>
+        <span class="brand-title">TrainSync</span>
+      </div>
+      <div id="statusBadge" class="status-badge disconnected" role="status" aria-live="polite">
+        <span class="status-dot"></span>
+        <span id="statusText">Disconnected</span>
+      </div>
+    </header>
+
+    <section class="hero-card">
+      <button id="joinBtn" class="btn-primary" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20 6 4"></polygon>
+        </svg>
+        <span>Tap to Join Audio</span>
+      </button>
+
+      <div id="activeControls" class="active-controls" hidden>
+        <button id="muteBtn" class="btn-secondary" type="button">
+          <span id="muteBtnLabel">Mute</span>
+        </button>
+        <button id="leaveBtn" class="btn-danger" type="button">
+          <span>Leave</span>
+        </button>
+      </div>
+
+      <div id="tokenBox" class="active-controls" hidden style="grid-template-columns: 1fr auto; margin-top: 2px;">
+        <input id="tokenInput" type="text" maxlength="16" placeholder="Enter 6-char room code" autocomplete="off" autocapitalize="characters" style="min-height:48px; border-radius:12px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); padding:0 12px; font-family:var(--mono); font-size:0.95rem; text-transform:uppercase;" />
+        <button id="tokenApplyBtn" class="btn-secondary" type="button" style="padding:0 16px; min-height:48px;">Join</button>
+      </div>
+
+      <div id="heroHint" class="hero-hint">Offline-ready PCM16 sync receiver · Tap above to unlock audio</div>
+    </section>
+
+    <section class="metrics-grid" aria-label="Live Metrics">
+      <div class="metric-card">
+        <span class="metric-label">RTT Latency</span>
+        <span id="metricRtt" class="metric-value">-- ms</span>
+        <span id="metricClockSub" class="metric-sub">Clock offset: --</span>
+      </div>
+
+      <div class="metric-card">
+        <span class="metric-label">Jitter Buffer</span>
+        <span id="metricBuffer" class="metric-value">-- ms</span>
+        <div class="buffer-bar-track" aria-hidden="true">
+          <div id="bufferBarFill" class="buffer-bar-fill"></div>
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <span class="metric-label">Audio Format</span>
+        <span id="metricFormat" class="metric-value">-- / --</span>
+        <span id="metricCtxRate" class="metric-sub">Output: idle</span>
+      </div>
+
+      <div class="metric-card">
+        <span class="metric-label">Frames Received</span>
+        <span id="metricFrames" class="metric-value">0</span>
+        <span id="metricFrameSub" class="metric-sub">Underruns: 0 · Drops: 0</span>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Lip-Sync Offset">
+      <div class="card-header">
+        <span class="card-title">Lip-Sync Offset</span>
+        <span id="lipSyncValue" class="card-readout">0 ms</span>
+      </div>
+      <input id="lipSyncSlider" type="range" min="-400" max="400" step="10" value="0" aria-label="Lip-Sync Offset in milliseconds" />
+      <div class="slider-scale">
+        <span>-400 ms (earlier)</span>
+        <span>0</span>
+        <span>+400 ms (later)</span>
+      </div>
+      <div class="nudge-row">
+        <button id="nudgeMinusBtn" class="btn-nudge" type="button">-50 ms</button>
+        <button id="nudgeResetBtn" class="btn-reset" type="button">Reset 0</button>
+        <button id="nudgePlusBtn" class="btn-nudge" type="button">+50 ms</button>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Volume">
+      <div class="card-header">
+        <span class="card-title">Volume Boost</span>
+        <span id="volumeValue" class="card-readout">100%</span>
+      </div>
+      <input id="volumeSlider" type="range" min="0" max="150" step="1" value="100" aria-label="Volume percentage" />
+      <div class="slider-scale">
+        <span>0%</span>
+        <span>100%</span>
+        <span>150% (boost)</span>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Jitter Buffer Mode">
+      <div class="card-header">
+        <span class="card-title">Jitter Buffer Mode</span>
+        <span id="bufferTargetReadout" class="card-readout">110 ms</span>
+      </div>
+      <div class="segmented" role="radiogroup" aria-label="Jitter Buffer Mode">
+        <button class="seg-btn active" type="button" data-mode-ms="60" aria-checked="true">
+          <span class="seg-name">Hotspot</span>
+          <span class="seg-ms">60ms</span>
+        </button>
+        <button class="seg-btn" type="button" data-mode-ms="110" aria-checked="false">
+          <span class="seg-name">Balanced</span>
+          <span class="seg-ms">110ms</span>
+        </button>
+        <button class="seg-btn" type="button" data-mode-ms="180" aria-checked="false">
+          <span class="seg-name">Train Safe</span>
+          <span class="seg-ms">180ms</span>
+        </button>
+      </div>
+    </section>
+
+    <footer class="footer-note">
+      Zero-dependency local Wi-Fi audio sync · PCM16
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // Protocol message types matching rust/src/proto.rs
+      const MSG_AUDIO = 0x01;
+      const MSG_CLOCK_PING = 0x02;
+      const MSG_CLOCK_PONG = 0x03;
+
+      const CLOCK_PING_INTERVAL_MS = 1500;
+      const DRIFT_HIGH_WATER_SEC = 0.12;
+      const DRIFT_HARD_RESET_SEC = 0.60;
+      const MIN_TARGET_BUFFER_SEC = 0.015;
+      const MAX_RECONNECT_DELAY_MS = 8000;
+      const BASE_RECONNECT_DELAY_MS = 500;
+
+      // DOM elements
+      const statusBadge = document.getElementById('statusBadge');
+      const statusText = document.getElementById('statusText');
+      const joinBtn = document.getElementById('joinBtn');
+      const activeControls = document.getElementById('activeControls');
+      const muteBtn = document.getElementById('muteBtn');
+      const muteBtnLabel = document.getElementById('muteBtnLabel');
+      const leaveBtn = document.getElementById('leaveBtn');
+      const tokenBox = document.getElementById('tokenBox');
+      const tokenInput = document.getElementById('tokenInput');
+      const tokenApplyBtn = document.getElementById('tokenApplyBtn');
+      const heroHint = document.getElementById('heroHint');
+
+      const metricRtt = document.getElementById('metricRtt');
+      const metricClockSub = document.getElementById('metricClockSub');
+      const metricBuffer = document.getElementById('metricBuffer');
+      const bufferBarFill = document.getElementById('bufferBarFill');
+      const metricFormat = document.getElementById('metricFormat');
+      const metricCtxRate = document.getElementById('metricCtxRate');
+      const metricFrames = document.getElementById('metricFrames');
+      const metricFrameSub = document.getElementById('metricFrameSub');
+
+      const lipSyncSlider = document.getElementById('lipSyncSlider');
+      const lipSyncValue = document.getElementById('lipSyncValue');
+      const nudgeMinusBtn = document.getElementById('nudgeMinusBtn');
+      const nudgeResetBtn = document.getElementById('nudgeResetBtn');
+      const nudgePlusBtn = document.getElementById('nudgePlusBtn');
+
+      const volumeSlider = document.getElementById('volumeSlider');
+      const volumeValue = document.getElementById('volumeValue');
+      const bufferTargetReadout = document.getElementById('bufferTargetReadout');
+      const modeButtons = Array.from(document.querySelectorAll('.seg-btn[data-mode-ms]'));
+
+      // Preferences persistence (best-effort)
+      function loadPref(key, fallback) {
+        try {
+          const val = localStorage.getItem('trainsync_' + key);
+          return val !== null ? Number(val) : fallback;
+        } catch (_) {
+          return fallback;
+        }
+      }
+
+      function savePref(key, value) {
+        try {
+          localStorage.setItem('trainsync_' + key, String(value));
+        } catch (_) {
+          // Ignore storage restrictions
+        }
+      }
+
+      // Application state
+      const state = {
+        joined: false,
+        muted: false,
+        ws: null,
+        wsStatus: 'disconnected', // 'disconnected' | 'connecting' | 'synced'
+        wsHadOpen: false,
+        tokenOverride: '',
+        reconnectAttempt: 0,
+        reconnectTimer: null,
+        pingTimer: null,
+        metricsTimer: null,
+        wakeLock: null,
+
+        audioCtx: null,
+        gainNode: null,
+        limiterNode: null,
+        activeSources: new Set(),
+        nextPlayTime: 0,
+
+        targetBufferMs: loadPref('bufferMs', 60),
+        lipSyncOffsetMs: loadPref('lipSyncMs', 0),
+        volumePct: loadPref('volumePct', 100),
+
+        streamSampleRate: 0,
+        streamChannels: 0,
+        framesReceived: 0,
+        underruns: 0,
+        droppedFrames: 0,
+        lastSeq: null,
+
+        rttMs: null,
+        bestRttMs: Infinity,
+        clockOffsetMs: null,
+        emaSkewSec: 0
+      };
+
+      // Validate loaded prefs
+      if (![60, 110, 180].includes(state.targetBufferMs)) state.targetBufferMs = 60;
+      state.lipSyncOffsetMs = clamp(Math.round(state.lipSyncOffsetMs / 10) * 10, -400, 400);
+      state.volumePct = clamp(Math.round(state.volumePct), 0, 150);
+
+      function clamp(val, min, max) {
+        return Math.min(max, Math.max(min, val));
+      }
+
+      function readU64LE(dv, offset) {
+        if (typeof dv.getBigUint64 === 'function') {
+          return Number(dv.getBigUint64(offset, true));
+        }
+        const lo = dv.getUint32(offset, true);
+        const hi = dv.getUint32(offset + 4, true);
+        return hi * 4294967296 + lo;
+      }
+
+      function writeU64LE(dv, offset, msFloat) {
+        if (typeof dv.setBigUint64 === 'function' && typeof BigInt === 'function') {
+          dv.setBigUint64(offset, BigInt(Math.round(msFloat)), true);
+          return;
+        }
+        const val = Math.round(msFloat);
+        const lo = val >>> 0;
+        const hi = Math.floor(val / 4294967296) >>> 0;
+        dv.setUint32(offset, lo, true);
+        dv.setUint32(offset + 4, hi, true);
+      }
+
+      function getEffectiveTargetSec() {
+        const ms = state.targetBufferMs + state.lipSyncOffsetMs;
+        return Math.max(MIN_TARGET_BUFFER_SEC, ms / 1000);
+      }
+
+      function setStatus(status, hintText) {
+        state.wsStatus = status;
+        statusBadge.className = 'status-badge ' + status;
+        if (status === 'disconnected') {
+          statusText.textContent = 'Disconnected';
+        } else if (status === 'connecting') {
+          statusText.textContent = 'Connecting';
+        } else {
+          statusText.textContent = 'Live Synced';
+        }
+        if (hintText !== undefined) {
+          heroHint.textContent = hintText;
+        }
+      }
+
+      // Audio Engine
+      function ensureAudioContext(preferredSampleRate) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+          throw new Error('Web Audio API is not supported in this browser.');
+        }
+        if (!state.audioCtx) {
+          try {
+            const opts = { latencyHint: 'interactive' };
+            if (preferredSampleRate && preferredSampleRate >= 8000) {
+              opts.sampleRate = preferredSampleRate;
+            }
+            state.audioCtx = new AudioCtx(opts);
+          } catch (_) {
+            state.audioCtx = new AudioCtx();
+          }
+
+          state.gainNode = state.audioCtx.createGain();
+          state.gainNode.gain.value = state.muted ? 0 : state.volumePct / 100;
+
+          if (typeof state.audioCtx.createDynamicsCompressor === 'function') {
+            const comp = state.audioCtx.createDynamicsCompressor();
+            comp.threshold.value = -2.0;
+            comp.knee.value = 6.0;
+            comp.ratio.value = 12.0;
+            comp.attack.value = 0.003;
+            comp.release.value = 0.1;
+            state.limiterNode = comp;
+            state.gainNode.connect(comp);
+            comp.connect(state.audioCtx.destination);
+          } else {
+            state.gainNode.connect(state.audioCtx.destination);
+          }
+
+          state.audioCtx.addEventListener('statechange', () => {
+            updateAudioCtxLabel();
+          });
+        }
+
+        if (state.audioCtx.state === 'suspended') {
+          state.audioCtx.resume().catch(() => {});
+        }
+        updateAudioCtxLabel();
+      }
+
+      function unlockMobileAudio() {
+        ensureAudioContext(state.streamSampleRate || 48000);
+        const ctx = state.audioCtx;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        // Play 1-sample silent buffer inside user gesture for iOS Safari unlock
+        try {
+          const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
+          const src = ctx.createBufferSource();
+          src.buffer = silent;
+          src.connect(state.gainNode);
+          src.start(0);
+        } catch (_) {
+          // Non-fatal
+        }
+      }
+
+      function updateGain(immediate) {
+        if (!state.audioCtx || !state.gainNode) return;
+        const targetGain = state.muted ? 0 : state.volumePct / 100;
+        const now = state.audioCtx.currentTime;
+        if (immediate) {
+          state.gainNode.gain.setValueAtTime(targetGain, now);
+        } else {
+          state.gainNode.gain.setTargetAtTime(targetGain, now, 0.015);
+        }
+      }
+
+      function stopAllScheduledAudio() {
+        for (const src of state.activeSources) {
+          try {
+            src.onended = null;
+            src.stop();
+            src.disconnect();
+          } catch (_) {
+            // Already stopped
+          }
+        }
+        state.activeSources.clear();
+        state.nextPlayTime = 0;
+      }
+
+      function schedulePcm16Frame(dv, byteLength) {
+        if (!state.joined || !state.audioCtx || !state.gainNode) return;
+        if (byteLength < 18) return;
+
+        const seq = dv.getUint32(1, true);
+        const hostTsMs = readU64LE(dv, 5);
+        const sampleRate = dv.getUint32(13, true);
+        const channels = dv.getUint8(17);
+
+        if (channels < 1 || channels > 8 || sampleRate < 8000 || sampleRate > 192000) {
+          return;
+        }
+
+        const pcmBytes = byteLength - 18;
+        const bytesPerFrame = channels * 2;
+        const frameCount = Math.floor(pcmBytes / bytesPerFrame);
+        if (frameCount <= 0) return;
+
+        // Sequence tracking (ignore stale out-of-order duplicates unless server reset)
+        if (state.lastSeq !== null) {
+          if (seq <= state.lastSeq && state.lastSeq - seq < 1000) {
+            return;
+          }
+        }
+        state.lastSeq = seq;
+
+        if (state.streamSampleRate !== sampleRate || state.streamChannels !== channels) {
+          state.streamSampleRate = sampleRate;
+          state.streamChannels = channels;
+          updateFormatMetric();
+        }
+
+        state.framesReceived += 1;
+
+        const ctx = state.audioCtx;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+
+        const now = ctx.currentTime;
+        const perfNowMs = performance.now();
+        const targetBufferSec = getEffectiveTargetSec();
+        const chunkDurSec = frameCount / sampleRate;
+        let didUnderrun = false;
+
+        // Clock-anchored desired playout time using hostTsMs + NTP clockOffsetMs.
+        // Prevents Wi-Fi jitter spikes and phone crystal drift from ratcheting audio out of sync.
+        let desiredPlayTimeSec = null;
+        if (hostTsMs > 0 && state.clockOffsetMs !== null) {
+          const localHostEmitPerfMs = hostTsMs - state.clockOffsetMs;
+          const ageSec = (perfNowMs - localHostEmitPerfMs) / 1000;
+          // Discard frames that are already stale after a coach Wi-Fi stall (> target + 25ms)
+          if (ageSec > targetBufferSec + 0.025) {
+            state.droppedFrames += 1;
+            return;
+          }
+          desiredPlayTimeSec = now + (targetBufferSec - ageSec);
+        }
+
+        if (state.nextPlayTime === 0) {
+          state.nextPlayTime =
+            desiredPlayTimeSec !== null
+              ? Math.max(now + 0.012, desiredPlayTimeSec)
+              : now + targetBufferSec;
+          state.emaSkewSec = 0;
+          didUnderrun = true;
+        } else if (state.nextPlayTime < now) {
+          state.underruns += 1;
+          state.nextPlayTime =
+            desiredPlayTimeSec !== null
+              ? Math.max(now + 0.012, desiredPlayTimeSec)
+              : now + targetBufferSec;
+          state.emaSkewSec = 0;
+          didUnderrun = true;
+        } else {
+          const bufferedSec = state.nextPlayTime - now;
+          if (desiredPlayTimeSec !== null) {
+            const skewSec = state.nextPlayTime - desiredPlayTimeSec;
+            state.emaSkewSec = state.emaSkewSec * 0.9 + skewSec * 0.1;
+            if (skewSec > 0.035 || state.emaSkewSec > 0.015) {
+              // Ahead of target (playing too late): drop 1 chunk to pull back into sync
+              state.droppedFrames += 1;
+              state.emaSkewSec *= 0.5;
+              return;
+            } else if (skewSec < -0.035 || state.emaSkewSec < -0.015) {
+              // Behind target (crystal too fast): nudge forward cleanly
+              state.nextPlayTime = Math.max(state.nextPlayTime + 0.008, desiredPlayTimeSec);
+              state.emaSkewSec *= 0.5;
+              didUnderrun = true;
+            }
+          } else if (bufferedSec > targetBufferSec + DRIFT_HARD_RESET_SEC) {
+            stopAllScheduledAudio();
+            state.droppedFrames += 1;
+            state.nextPlayTime = now + targetBufferSec;
+            didUnderrun = true;
+          } else if (bufferedSec > targetBufferSec + DRIFT_HIGH_WATER_SEC) {
+            state.droppedFrames += 1;
+            return;
+          }
+        }
+
+        const audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
+        const channelArrays = new Array(channels);
+        for (let ch = 0; ch < channels; ch++) {
+          channelArrays[ch] = audioBuffer.getChannelData(ch);
+        }
+
+        const scale = 1 / 32768;
+        let offset = 18;
+        for (let i = 0; i < frameCount; i++) {
+          for (let ch = 0; ch < channels; ch++) {
+            channelArrays[ch][i] = dv.getInt16(offset, true) * scale;
+            offset += 2;
+          }
+        }
+
+        // Tiny 3ms fade-in after underrun/start prevents click artifacts
+        if (didUnderrun) {
+          const fadeSamples = Math.min(frameCount, Math.round(sampleRate * 0.003));
+          if (fadeSamples > 1) {
+            for (let ch = 0; ch < channels; ch++) {
+              const arr = channelArrays[ch];
+              for (let i = 0; i < fadeSamples; i++) {
+                arr[i] *= i / fadeSamples;
+              }
+            }
+          }
+        }
+
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(state.gainNode);
+
+        state.activeSources.add(source);
+        source.onended = () => {
+          state.activeSources.delete(source);
+          try {
+            source.disconnect();
+          } catch (_) {}
+        };
+
+        const startAt = state.nextPlayTime;
+        source.start(startAt);
+        state.nextPlayTime = startAt + chunkDurSec;
+      }
+
+      // Clock Sync
+      function sendClockPing() {
+        if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+        const buf = new ArrayBuffer(9);
+        const dv = new DataView(buf);
+        dv.setUint8(0, MSG_CLOCK_PING);
+        writeU64LE(dv, 1, performance.now());
+        try {
+          state.ws.send(buf);
+        } catch (_) {}
+      }
+
+      function handleClockPong(dv, byteLength) {
+        if (byteLength < 17) return;
+        const clientTsMs = readU64LE(dv, 1);
+        const serverNowMs = readU64LE(dv, 9);
+        const recvMs = Math.round(performance.now());
+        const rtt = Math.max(0, recvMs - clientTsMs);
+
+        state.rttMs = state.rttMs === null ? rtt : Math.round(state.rttMs * 0.65 + rtt * 0.35);
+        const sampleOffset = serverNowMs - (clientTsMs + rtt / 2);
+
+        // Prefer lowest-RTT samples for clock offset accuracy
+        if (state.clockOffsetMs === null || rtt <= state.bestRttMs + 6) {
+          state.bestRttMs = Math.min(state.bestRttMs, rtt);
+          state.clockOffsetMs =
+            state.clockOffsetMs === null
+              ? sampleOffset
+              : state.clockOffsetMs * 0.7 + sampleOffset * 0.3;
+        }
+      }
+
+      // WebSocket Lifecycle
+      function getRoomToken() {
+        if (state.tokenOverride) return state.tokenOverride;
+        try {
+          const params = new URLSearchParams(location.search);
+          return (params.get('t') || '').trim();
+        } catch (_) {
+          return '';
+        }
+      }
+
+      function buildWsUrl() {
+        const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const tok = getRoomToken();
+        const query = tok ? ('?t=' + encodeURIComponent(tok)) : location.search;
+        return wsProto + '//' + location.host + '/ws' + query;
+      }
+
+      async function checkTokenMismatch() {
+        try {
+          const tok = getRoomToken();
+          const query = tok ? ('?t=' + encodeURIComponent(tok)) : location.search;
+          const res = await fetch('/check' + query, { cache: 'no-store' });
+          return res.status === 403;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function clearTimers() {
+        if (state.pingTimer !== null) {
+          clearInterval(state.pingTimer);
+          state.pingTimer = null;
+        }
+        if (state.reconnectTimer !== null) {
+          clearTimeout(state.reconnectTimer);
+          state.reconnectTimer = null;
+        }
+      }
+
+      function connectWebSocket() {
+        if (!state.joined) return;
+        clearTimers();
+
+        if (state.ws) {
+          try {
+            state.ws.onopen = null;
+            state.ws.onmessage = null;
+            state.ws.onerror = null;
+            state.ws.onclose = null;
+            state.ws.close();
+          } catch (_) {}
+          state.ws = null;
+        }
+
+        const retryLabel =
+          state.reconnectAttempt > 0 ? 'Reconnecting (attempt ' + state.reconnectAttempt + ')...' : 'Connecting to train host...';
+        setStatus('connecting', retryLabel);
+
+        let ws;
+        try {
+          ws = new WebSocket(buildWsUrl());
+        } catch (err) {
+          scheduleReconnect();
+          return;
+        }
+
+        ws.binaryType = 'arraybuffer';
+        state.ws = ws;
+        state.wsHadOpen = false;
+
+        ws.onopen = () => {
+          if (!state.joined || state.ws !== ws) return;
+          state.wsHadOpen = true;
+          tokenBox.hidden = true;
+          state.reconnectAttempt = 0;
+          state.bestRttMs = Infinity;
+          state.lastSeq = null;
+          setStatus('synced', state.muted ? 'Connected (Muted)' : 'Synced and streaming audio');
+          sendClockPing();
+          state.pingTimer = setInterval(sendClockPing, CLOCK_PING_INTERVAL_MS);
+        };
+
+        ws.onmessage = (event) => {
+          if (!state.joined || state.ws !== ws) return;
+
+          if (typeof event.data === 'string') {
+            try {
+              const msg = JSON.parse(event.data);
+              if (msg && msg.type === 'hello') {
+                if (typeof msg.sampleRate === 'number' && msg.sampleRate > 0) {
+                  state.streamSampleRate = msg.sampleRate;
+                }
+                if (typeof msg.channels === 'number' && msg.channels > 0) {
+                  state.streamChannels = msg.channels;
+                }
+                if (typeof msg.serverNowMs === 'number' && state.clockOffsetMs === null) {
+                  state.clockOffsetMs = msg.serverNowMs - performance.now();
+                }
+                updateFormatMetric();
+              }
+            } catch (_) {}
+            return;
+          }
+
+          if (!(event.data instanceof ArrayBuffer)) return;
+          const dv = new DataView(event.data);
+          if (dv.byteLength < 1) return;
+
+          const msgType = dv.getUint8(0);
+          if (msgType === MSG_AUDIO) {
+            schedulePcm16Frame(dv, dv.byteLength);
+          } else if (msgType === MSG_CLOCK_PONG) {
+            handleClockPong(dv, dv.byteLength);
+          }
+        };
+
+        ws.onerror = () => {
+          // Handled via onclose
+        };
+
+        ws.onclose = () => {
+          if (state.ws === ws) {
+            state.ws = null;
+          }
+          clearTimers();
+          stopAllScheduledAudio();
+          if (state.joined) {
+            if (!state.wsHadOpen) {
+              checkTokenMismatch().then((isForbidden) => {
+                if (!state.joined) return;
+                if (isForbidden) {
+                  tokenBox.hidden = false;
+                  setStatus('disconnected', 'Room code required or invalid — check host phone');
+                  tokenInput.focus();
+                } else {
+                  scheduleReconnect();
+                }
+              });
+            } else {
+              scheduleReconnect();
+            }
+          }
+        };
+      }
+
+      function scheduleReconnect() {
+        if (!state.joined) return;
+        const expDelay = Math.min(
+          MAX_RECONNECT_DELAY_MS,
+          BASE_RECONNECT_DELAY_MS * Math.pow(2, Math.min(state.reconnectAttempt, 5))
+        );
+        const jitter = Math.floor(Math.random() * 250);
+        const waitMs = expDelay + jitter;
+        state.reconnectAttempt += 1;
+
+        setStatus('connecting', 'Connection lost · retrying in ' + (waitMs / 1000).toFixed(1) + 's');
+        state.reconnectTimer = setTimeout(() => {
+          state.reconnectTimer = null;
+          if (state.joined) {
+            connectWebSocket();
+          }
+        }, waitMs);
+      }
+
+      async function requestWakeLock() {
+        if (!('wakeLock' in navigator) || !navigator.wakeLock) return;
+        try {
+          state.wakeLock = await navigator.wakeLock.request('screen');
+        } catch (_) {
+          // Optional enhancement; ignore when unsupported or HTTP
+        }
+      }
+
+      function releaseWakeLock() {
+        if (state.wakeLock) {
+          try {
+            state.wakeLock.release();
+          } catch (_) {}
+          state.wakeLock = null;
+        }
+      }
+
+      // Join / Mute / Leave Actions
+      function joinAudio() {
+        if (state.joined) return;
+        try {
+          unlockMobileAudio();
+        } catch (err) {
+          heroHint.textContent = err.message || 'Could not start Web Audio.';
+          return;
+        }
+
+        state.joined = true;
+        state.reconnectAttempt = 0;
+        state.framesReceived = 0;
+        state.underruns = 0;
+        state.droppedFrames = 0;
+        state.lastSeq = null;
+        state.rttMs = null;
+        state.clockOffsetMs = null;
+
+        joinBtn.hidden = true;
+        activeControls.hidden = false;
+
+        if (state.metricsTimer === null) {
+          state.metricsTimer = setInterval(renderLiveMetrics, 100);
+        }
+
+        requestWakeLock();
+        connectWebSocket();
+        renderLiveMetrics();
+      }
+
+      function leaveAudio() {
+        state.joined = false;
+        clearTimers();
+
+        if (state.metricsTimer !== null) {
+          clearInterval(state.metricsTimer);
+          state.metricsTimer = null;
+        }
+
+        if (state.ws) {
+          try {
+            state.ws.onclose = null;
+            state.ws.close(1000, 'user leave');
+          } catch (_) {}
+          state.ws = null;
+        }
+
+        stopAllScheduledAudio();
+        releaseWakeLock();
+
+        state.muted = false;
+        updateMuteButton();
+
+        activeControls.hidden = true;
+        joinBtn.hidden = false;
+        setStatus('disconnected', 'Offline-ready PCM16 sync receiver · Tap above to unlock audio');
+        renderLiveMetrics();
+      }
+
+      function toggleMute() {
+        state.muted = !state.muted;
+        updateGain(false);
+        updateMuteButton();
+        if (state.joined && state.wsStatus === 'synced') {
+          heroHint.textContent = state.muted ? 'Audio muted (connection stays synced)' : 'Synced and streaming audio';
+        }
+      }
+
+      function updateMuteButton() {
+        muteBtn.classList.toggle('muted', state.muted);
+        muteBtnLabel.textContent = state.muted ? 'Unmute' : 'Mute';
+      }
+
+      // Control Updates
+      function setLipSyncOffset(ms) {
+        const clamped = clamp(Math.round(ms / 10) * 10, -400, 400);
+        const prev = state.lipSyncOffsetMs;
+        if (clamped === prev) return;
+
+        state.lipSyncOffsetMs = clamped;
+        savePref('lipSyncMs', clamped);
+        renderLipSyncUI();
+
+        // Apply delay delta smoothly without overlapping already-scheduled chunks
+        if (state.audioCtx && state.nextPlayTime > state.audioCtx.currentTime) {
+          const deltaSec = (clamped - prev) / 1000;
+          if (deltaSec > 0) {
+            state.nextPlayTime += deltaSec;
+          }
+          // If deltaSec < 0, the excess-drift check will trim incoming frames naturally
+        }
+      }
+
+      function setVolumePct(pct) {
+        const clamped = clamp(Math.round(pct), 0, 150);
+        state.volumePct = clamped;
+        savePref('volumePct', clamped);
+        renderVolumeUI();
+        updateGain(false);
+      }
+
+      function setJitterModeMs(ms) {
+        if (![60, 110, 180].includes(ms)) return;
+        state.targetBufferMs = ms;
+        savePref('bufferMs', ms);
+        renderBufferModeUI();
+      }
+
+      // Rendering helpers
+      function renderLipSyncUI() {
+        lipSyncSlider.value = String(state.lipSyncOffsetMs);
+        const sign = state.lipSyncOffsetMs > 0 ? '+' : '';
+        lipSyncValue.textContent = sign + state.lipSyncOffsetMs + ' ms';
+      }
+
+      function renderVolumeUI() {
+        volumeSlider.value = String(state.volumePct);
+        volumeValue.textContent = state.volumePct + '%';
+        volumeValue.classList.toggle('boost', state.volumePct > 100);
+      }
+
+      function renderBufferModeUI() {
+        bufferTargetReadout.textContent = state.targetBufferMs + ' ms';
+        for (const btn of modeButtons) {
+          const isMatch = Number(btn.dataset.modeMs) === state.targetBufferMs;
+          btn.classList.toggle('active', isMatch);
+          btn.setAttribute('aria-checked', isMatch ? 'true' : 'false');
+        }
+      }
+
+      function updateFormatMetric() {
+        if (state.streamSampleRate > 0 && state.streamChannels > 0) {
+          const khz =
+            state.streamSampleRate % 1000 === 0
+              ? (state.streamSampleRate / 1000).toFixed(0) + ' kHz'
+              : (state.streamSampleRate / 1000).toFixed(1) + ' kHz';
+          metricFormat.textContent = khz + ' / ' + state.streamChannels + 'ch';
+        } else {
+          metricFormat.textContent = '-- / --';
+        }
+      }
+
+      function updateAudioCtxLabel() {
+        if (!state.audioCtx) {
+          metricCtxRate.textContent = 'Output: idle';
+          return;
+        }
+        metricCtxRate.textContent =
+          'Out: ' + Math.round(state.audioCtx.sampleRate) + ' Hz (' + state.audioCtx.state + ')';
+      }
+
+      function renderLiveMetrics() {
+        if (state.rttMs !== null && state.joined) {
+          metricRtt.textContent = state.rttMs + ' ms';
+          const offsetTxt =
+            state.clockOffsetMs !== null
+              ? (state.clockOffsetMs >= 0 ? '+' : '') + Math.round(state.clockOffsetMs) + ' ms'
+              : '--';
+          metricClockSub.textContent = 'Clock offset: ' + offsetTxt;
+        } else {
+          metricRtt.textContent = '-- ms';
+          metricClockSub.textContent = 'Clock offset: --';
+        }
+
+        let bufMs = 0;
+        if (state.joined && state.audioCtx && state.nextPlayTime > state.audioCtx.currentTime) {
+          bufMs = Math.round((state.nextPlayTime - state.audioCtx.currentTime) * 1000);
+          metricBuffer.textContent = bufMs + ' ms';
+        } else {
+          metricBuffer.textContent = state.joined ? '0 ms' : '-- ms';
+        }
+
+        const targetMs = Math.round(getEffectiveTargetSec() * 1000);
+        const pct = clamp((bufMs / Math.max(200, targetMs * 1.6)) * 100, 0, 100);
+        bufferBarFill.style.width = state.joined ? pct + '%' : '0%';
+        bufferBarFill.style.backgroundColor =
+          bufMs > targetMs + 100 ? '#f59e0b' : bufMs < 15 && state.joined ? '#f43f5e' : '#22d3ee';
+
+        metricFrames.textContent = state.framesReceived.toLocaleString();
+        metricFrameSub.textContent =
+          'Underruns: ' + state.underruns + ' · Drops: ' + state.droppedFrames;
+      }
+
+      // Event Listeners
+      joinBtn.addEventListener('click', joinAudio);
+      leaveBtn.addEventListener('click', leaveAudio);
+      muteBtn.addEventListener('click', toggleMute);
+      tokenApplyBtn.addEventListener('click', () => {
+        const code = (tokenInput.value || '').trim().toUpperCase();
+        if (!code) return;
+        state.tokenOverride = code;
+        tokenBox.hidden = true;
+        try {
+          history.replaceState(null, '', '/?t=' + encodeURIComponent(code));
+        } catch (_) {}
+        if (!state.joined) {
+          joinAudio();
+        } else {
+          state.reconnectAttempt = 0;
+          connectWebSocket();
+        }
+      });
+      tokenInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') tokenApplyBtn.click();
+      });
+
+      lipSyncSlider.addEventListener('input', (e) => {
+        setLipSyncOffset(Number(e.target.value));
+      });
+      nudgeMinusBtn.addEventListener('click', () => setLipSyncOffset(state.lipSyncOffsetMs - 50));
+      nudgePlusBtn.addEventListener('click', () => setLipSyncOffset(state.lipSyncOffsetMs + 50));
+      nudgeResetBtn.addEventListener('click', () => setLipSyncOffset(0));
+
+      volumeSlider.addEventListener('input', (e) => {
+        setVolumePct(Number(e.target.value));
+      });
+
+      for (const btn of modeButtons) {
+        btn.addEventListener('click', () => {
+          setJitterModeMs(Number(btn.dataset.modeMs));
+        });
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && state.joined) {
+          if (state.audioCtx && state.audioCtx.state === 'suspended') {
+            state.audioCtx.resume().catch(() => {});
+          }
+          requestWakeLock();
+        }
+      });
+
+      // Initialize UI from saved preferences
+      renderLipSyncUI();
+      renderVolumeUI();
+      renderBufferModeUI();
+      renderLiveMetrics();
+    })();
+  </script>
+</body>
+</html>

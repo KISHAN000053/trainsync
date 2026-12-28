@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TrainSync</string>
+    <string name="app_subtitle">Offline Hotspot Audio Sync</string>
+    <string name="status_ready">Server Ready</string>
+    <string name="status_stopped">Stopped</string>
+    <string name="status_capturing">Streaming App Audio</string>
+    <string name="status_file">Streaming Local File</string>
+    <string name="status_tone">Streaming 440 Hz Test Tone</string>
+    <string name="listeners_format">Active Listeners: %1$d / 4+</string>
+    <string name="card_link_title">Shareable Hotspot Link</string>
+    <string name="btn_refresh_ip">Refresh IP</string>
+    <string name="btn_copy_link">Copy Link</string>
+    <string name="btn_share_link">Share Link</string>
+    <string name="btn_share_movie">Share Movie / App Audio</string>
+    <string name="btn_share_file">Share Local Video / Audio File</string>
+    <string name="btn_test_tone">Test Tone (440 Hz)</string>
+    <string name="btn_test_tone_stop">Stop Test Tone (440 Hz)</string>
+    <string name="btn_stop_sharing">Stop Sharing</string>
+    <string name="hint_usage">Turn on Phone Hotspot -> Share Link or QR with friends -> Open link in browser &amp; pair earbuds</string>
+    <string name="qr_content_desc">QR code for TrainSync listener link</string>
+    <string name="copied_toast">Link copied to clipboard</string>
+    <string name="share_chooser_title">Share TrainSync Link</string>
+    <string name="notif_channel_name">TrainSync Audio Stream</string>
+    <string name="notif_title">TrainSync Active</string>
+    <string name="permission_audio_needed">Microphone / audio capture permission is required to stream app audio.</string>
+    <string name="no_ip_hint">Hotspot/Wi-Fi IP not detected yet — enable Hotspot and tap Refresh IP.</string>
+</resources>

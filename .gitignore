@@ -1,0 +1,17 @@
+# Build artifacts & local SDK cache
+.build/
+.sdk/
+dist/
+rust/target/
+android/.trainsync-debug.keystore
+*.apk
+*.ap_
+*.dex
+*.class
+*.keystore
+*.jks
+
+# OS / Editor
+.DS_Store
+*.swp
+*~
