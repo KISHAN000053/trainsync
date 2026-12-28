@@ -94,7 +94,7 @@ bash scripts/build_apk.sh
 node scripts/sim_train_world.mjs
 ```
 
-CI APKs use a disposable test signing key, so they cannot be installed as an update over the existing release APK unless signing keys match. Official releases require the owner’s original protected signing key. The workflow verifies ELF load alignment, APK ZIP alignment and signature before uploading a test artifact.
+CI APKs use the separate package ID `com.trainsync.app.test`, the launcher label **TrainSync Test** and a disposable test signing key. Install alongside the original instead of uninstalling it; stop the original TrainSync sharing server before starting the test host because both use port 8765. Official releases require the owner’s original protected signing key. The workflow verifies ELF load alignment, APK ZIP alignment and signature before uploading a test artifact.
 
 ---
 
