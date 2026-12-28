@@ -730,6 +730,30 @@ mod tests {
     }
 
     #[test]
+    fn websocket_rejects_missing_empty_and_duplicate_host_headers() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        // Otherwise valid upgrade: independently exercise Host presence and ambiguity.
+        for host in ["", "Host: \r\n", "Host: localhost\r\nHost: other.local\r\n"] {
+            let req = format!("GET /ws?t=TOK42 HTTP/1.1\r\n{host}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut line = String::new();
+            use std::io::BufRead;
+            match BufReader::new(stream).read_line(&mut line) {
+                Ok(_) => {},
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {},
+                Err(e) => panic!("unexpected upgrade response: {e}"),
+            }
+            assert!(line.is_empty() || line.starts_with("HTTP/1.1 400"),
+                "malformed Host accepted: {line}");
+            assert_eq!(srv.hub().connected_count(), 0);
+        }
+        let (_stream, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        assert_eq!(srv.hub().connected_count(), 1);
+    }
+
+    #[test]
     fn peer_addresses_and_token_policy() {
         for ip in ["127.0.0.1:3000", "192.168.43.3:3000", "10.1.2.3:3000", "172.16.4.5:3000"] {
             assert!(peer_is_local(ip.parse().unwrap()));
