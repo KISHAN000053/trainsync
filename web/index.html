@@ -548,7 +548,7 @@
       </div>
 
       <div id="tokenBox" class="active-controls" hidden style="grid-template-columns: 1fr auto; margin-top: 2px;">
-        <input id="tokenInput" type="text" maxlength="16" placeholder="Enter 6-char room code" autocomplete="off" autocapitalize="characters" style="min-height:48px; border-radius:12px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); padding:0 12px; font-family:var(--mono); font-size:0.95rem; text-transform:uppercase;" />
+        <input id="tokenInput" type="text" maxlength="16" placeholder="Enter room code" autocomplete="off" autocapitalize="characters" style="min-height:48px; border-radius:12px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); padding:0 12px; font-family:var(--mono); font-size:0.95rem; text-transform:uppercase;" />
         <button id="tokenApplyBtn" class="btn-secondary" type="button" style="padding:0 16px; min-height:48px;">Join</button>
       </div>
 
@@ -714,6 +714,7 @@
         ws: null,
         wsStatus: 'disconnected', // 'disconnected' | 'connecting' | 'synced'
         wsHadOpen: false,
+        socketGeneration: 0,
         tokenOverride: '',
         reconnectAttempt: 0,
         reconnectTimer: null,
@@ -901,11 +902,11 @@
         const frameCount = Math.floor(pcmBytes / bytesPerFrame);
         if (frameCount <= 0) return;
 
-        // Sequence tracking (ignore stale out-of-order duplicates unless server reset)
+        // A reconnect resets lastSeq. Within a socket, sequence gaps represent skipped PCM.
         if (state.lastSeq !== null) {
-          if (seq <= state.lastSeq && state.lastSeq - seq < 1000) {
-            return;
-          }
+          const delta = (seq - state.lastSeq) >>> 0;
+          if (delta === 0 || delta >= 0x80000000) return;
+          state.droppedFrames += delta - 1;
         }
         state.lastSeq = seq;
 
@@ -1117,6 +1118,7 @@
       function connectWebSocket() {
         if (!state.joined) return;
         clearTimers();
+        const generation = ++state.socketGeneration;
 
         if (state.ws) {
           try {
@@ -1205,7 +1207,7 @@
           if (state.joined) {
             if (!state.wsHadOpen) {
               checkTokenMismatch().then((isForbidden) => {
-                if (!state.joined || state.ws !== null || state.reconnectTimer !== null) return;
+                if (!state.joined || state.socketGeneration !== generation || state.ws !== null || state.reconnectTimer !== null) return;
                 if (isForbidden) {
                   tokenBox.hidden = false;
                   setStatus('disconnected', 'Room code required or invalid — check host phone');
@@ -1291,6 +1293,7 @@
 
       function leaveAudio() {
         state.joined = false;
+        state.socketGeneration++;
         clearTimers();
 
         if (state.metricsTimer !== null) {

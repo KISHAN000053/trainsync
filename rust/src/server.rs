@@ -153,6 +153,8 @@ struct ParsedRequest {
     path: String,
     query: String,
     ws_key: Option<String>,
+    host: Option<String>,
+    origin: Option<String>,
     upgrade_ws: bool,
     leftover: Vec<u8>,
 }
@@ -200,12 +202,22 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
     };
 
     let mut ws_key = None;
+    let mut host = None;
+    let mut origin = None;
     let mut upgrade_ws = false;
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
             let name = name.trim();
             let val = val.trim();
-            if name.eq_ignore_ascii_case("sec-websocket-key") {
+            if name.eq_ignore_ascii_case("host") {
+                if host.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate Host"));
+                }
+            } else if name.eq_ignore_ascii_case("origin") {
+                if origin.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate Origin"));
+                }
+            } else if name.eq_ignore_ascii_case("sec-websocket-key") {
                 ws_key = Some(val.to_string());
             } else if name.eq_ignore_ascii_case("upgrade") && val.eq_ignore_ascii_case("websocket") {
                 upgrade_ws = true;
@@ -218,6 +230,8 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
         path,
         query,
         ws_key,
+        host,
+        origin,
         upgrade_ws,
         leftover,
     })
@@ -325,6 +339,17 @@ fn handle_connection(
             let _ = write_http_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}", is_head);
         }
         "/ws" if !is_head => {
+            // Browser listeners are served by this exact HTTP origin. Raw clients
+            // may omit Origin, but still need the room token.
+            if let Some(origin) = req.origin.as_deref() {
+                let valid = req.host.as_deref().map_or(false, |host| {
+                    origin.eq_ignore_ascii_case(&format!("http://{host}"))
+                });
+                if !valid {
+                    let _ = write_http_response(&mut stream, "403 Forbidden", "text/plain", b"Invalid origin", false);
+                    return;
+                }
+            }
             if !expected_token.is_empty() {
                 let provided = query_param(&req.query, "t").unwrap_or("");
                 if provided != expected_token.as_str() {
@@ -633,6 +658,18 @@ mod tests {
         assert!(resp3.starts_with("HTTP/1.1 403 Forbidden"));
 
         srv.stop();
+    }
+
+    #[test]
+    fn browser_origin_cannot_cross_rooms() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nOrigin: http://different.local\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 403"));
+        assert_eq!(srv.hub().connected_count(), 0);
     }
 
     #[test]

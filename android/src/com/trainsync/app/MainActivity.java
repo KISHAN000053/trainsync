@@ -602,7 +602,7 @@ public class MainActivity extends Activity {
                 }
                 String name = nif.getName() != null ? nif.getName().toLowerCase() : "";
                 for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
-                    if (addr.isLoopbackAddress() || !(addr instanceof Inet4Address)) {
+                    if (addr.isLoopbackAddress() || !(addr instanceof Inet4Address) || !addr.isSiteLocalAddress()) {
                         continue;
                     }
                     String ip = addr.getHostAddress();
