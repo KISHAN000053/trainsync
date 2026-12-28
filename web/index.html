@@ -189,7 +189,7 @@
 
     .active-controls {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 10px;
     }
 
@@ -263,6 +263,7 @@
     }
 
     .metric-card {
+      min-width: 0;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
@@ -558,7 +559,7 @@
       <div class="metric-card">
         <span class="metric-label">RTT Latency</span>
         <span id="metricRtt" class="metric-value">-- ms</span>
-        <span id="metricClockSub" class="metric-sub">Clock offset: --</span>
+        <span id="metricClockSub" class="metric-sub">Clock: waiting</span>
       </div>
 
       <div class="metric-card">
@@ -739,6 +740,7 @@
 
         rttMs: null,
         bestRttMs: Infinity,
+        bestRttAtMs: 0,
         clockOffsetMs: null,
         emaSkewSec: 0
       };
@@ -1056,11 +1058,16 @@
         state.rttMs = state.rttMs === null ? rtt : Math.round(state.rttMs * 0.65 + rtt * 0.35);
         const sampleOffset = serverNowMs - (clientTsMs + rtt / 2);
 
-        // Prefer lowest-RTT samples for clock offset accuracy
+        // Refresh the minimum RTT window after network roaming or sustained jitter.
+        if (recvMs - state.bestRttAtMs > 30000) state.bestRttMs = Infinity;
         if (state.clockOffsetMs === null || rtt <= state.bestRttMs + 6) {
-          state.bestRttMs = Math.min(state.bestRttMs, rtt);
+          const first = state.bestRttMs === Infinity;
+          if (rtt <= state.bestRttMs) {
+            state.bestRttMs = rtt;
+            state.bestRttAtMs = recvMs;
+          }
           state.clockOffsetMs =
-            state.clockOffsetMs === null
+            first || state.clockOffsetMs === null
               ? sampleOffset
               : state.clockOffsetMs * 0.7 + sampleOffset * 0.3;
         }
@@ -1406,14 +1413,11 @@
       function renderLiveMetrics() {
         if (state.rttMs !== null && state.joined) {
           metricRtt.textContent = state.rttMs + ' ms';
-          const offsetTxt =
-            state.clockOffsetMs !== null
-              ? (state.clockOffsetMs >= 0 ? '+' : '') + Math.round(state.clockOffsetMs) + ' ms'
-              : '--';
-          metricClockSub.textContent = 'Clock offset: ' + offsetTxt;
+          // Internal offset relates two different time origins, not measured skew.
+          metricClockSub.textContent = state.clockOffsetMs !== null ? 'Clock: calibrated' : 'Clock: waiting';
         } else {
           metricRtt.textContent = '-- ms';
-          metricClockSub.textContent = 'Clock offset: --';
+          metricClockSub.textContent = 'Clock: waiting';
         }
 
         let bufMs = 0;

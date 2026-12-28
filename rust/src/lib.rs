@@ -98,7 +98,7 @@ pub unsafe extern "C" fn Java_com_trainsync_app_NativeBridge_pushAudioFrame(
     _cls: jclass,
     pcm_bytes: jbyteArray,
     length: jint,
-    timestamp_ms: jlong,
+    _timestamp_ms: jlong,
 ) {
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         if length <= 0 || pcm_bytes.is_null() {
@@ -111,8 +111,9 @@ pub unsafe extern "C" fn Java_com_trainsync_app_NativeBridge_pushAudioFrame(
             return;
         };
         if !pcm.is_empty() {
-            let ts = if timestamp_ms > 0 { timestamp_ms as u64 } else { 0 };
-            srv.hub().push_audio_frame(&pcm, ts);
+            // Stamp at native ingress, using the exact clock returned by WS clock pongs.
+            // Keep the JNI argument for compatibility with the Java bridge.
+            srv.hub().push_audio_frame(&pcm, proto::now_epoch_ms());
         }
     }));
 }

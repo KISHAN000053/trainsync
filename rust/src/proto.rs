@@ -1,5 +1,6 @@
 use std::io::{self, Read};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -23,13 +24,16 @@ pub struct WsFrame {
     pub payload: Vec<u8>,
 }
 
-/// Returns current UNIX epoch time in milliseconds.
+/// Process-wide monotonic clock anchored once to UNIX epoch milliseconds.
+/// Audio emission and clock replies use the same domain even after wall-clock adjustments.
 #[inline]
 pub fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    static ORIGIN: OnceLock<(Instant, u64)> = OnceLock::new();
+    let (instant, epoch) = ORIGIN.get_or_init(|| (
+        Instant::now(),
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+    ));
+    epoch.saturating_add(instant.elapsed().as_millis() as u64)
 }
 
 /// Pure-Rust SHA-1 (FIPS 180-4) used exclusively for RFC 6455 Sec-WebSocket-Accept.
