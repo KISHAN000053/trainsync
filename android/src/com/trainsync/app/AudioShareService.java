@@ -123,17 +123,24 @@ public class AudioShareService extends Service {
         stopWorker();
         pendingError = null;
 
-        if (ACTION_START_CAPTURE.equals(action)) {
-            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
-            Intent resultData = getParcelableIntentExtra(intent, EXTRA_RESULT_DATA);
-            startCaptureMode(resultCode, resultData);
-        } else if (ACTION_START_FILE.equals(action)) {
-            String uriStr = intent.getStringExtra(EXTRA_FILE_URI);
-            Uri fileUri = uriStr != null ? Uri.parse(uriStr) : null;
-            startFileMode(fileUri);
-        } else if (ACTION_START_TONE.equals(action)) {
-            startToneMode();
-        } else {
+        try {
+            if (ACTION_START_CAPTURE.equals(action)) {
+                int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+                Intent resultData = getParcelableIntentExtra(intent, EXTRA_RESULT_DATA);
+                startCaptureMode(resultCode, resultData);
+            } else if (ACTION_START_FILE.equals(action)) {
+                String uriStr = intent.getStringExtra(EXTRA_FILE_URI);
+                Uri fileUri = uriStr != null ? Uri.parse(uriStr) : null;
+                startFileMode(fileUri);
+            } else if (ACTION_START_TONE.equals(action)) {
+                startToneMode();
+            } else {
+                stopEverythingAndSelf();
+            }
+        } catch (SecurityException | IllegalStateException e) {
+            // Consent may be withdrawn between Activity result and service start.
+            Log.w(TAG, "Could not start audio foreground service", e);
+            pendingError = "Sharing could not start: permission or audio service unavailable";
             stopEverythingAndSelf();
         }
 
@@ -150,7 +157,8 @@ public class AudioShareService extends Service {
         stopWorker();
         releaseProjection();
         releaseLocks();
-        updateState(false, MODE_IDLE, "Stopped");
+        // Do not replace a terminal failure message emitted before stopSelf().
+        if (running) updateState(false, MODE_IDLE, "Stopped");
         super.onDestroy();
     }
 
@@ -262,6 +270,7 @@ public class AudioShareService extends Service {
                     task.run(active);
                 } catch (Throwable t) {
                     Log.e(TAG, "Worker error in " + name, t);
+                    if (workerActive == active) pendingError = "Audio worker failed: " + t.getClass().getSimpleName();
                 } finally {
                     if (active.compareAndSet(true, false)) {
                         mainHandler.post(new Runnable() {
@@ -370,6 +379,7 @@ public class AudioShareService extends Service {
                     }
                 } else if (read < 0) {
                     Log.w(TAG, "AudioRecord read error: " + read);
+                    if (workerActive == active) pendingError = "Audio capture ended (read error " + read + ")";
                     break;
                 } else {
                     sleepUntilNs(System.nanoTime() + 2_000_000L);
