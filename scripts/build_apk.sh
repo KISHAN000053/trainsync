@@ -1,26 +1,32 @@
-#!/data/data/ai.antigem/files/usr/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RUST_DIR="$ROOT_DIR/rust"
 ANDROID_DIR="$ROOT_DIR/android"
-ANDROID_JAR="$ROOT_DIR/.sdk/android.jar"
+ANDROID_JAR="${ANDROID_JAR:-$ROOT_DIR/.sdk/android.jar}"
 BUILD_DIR="$ROOT_DIR/.build"
 DIST_DIR="$ROOT_DIR/dist"
 OUT_APK="$DIST_DIR/TrainSync-arm64.apk"
-KEYSTORE="$ANDROID_DIR/.trainsync-debug.keystore"
+KEYSTORE="${TRAINSYNC_TEST_KEYSTORE:-$ANDROID_DIR/.trainsync-debug.keystore}"
+VERSION_CODE="${VERSION_CODE:-2}"
+VERSION_NAME="${VERSION_NAME:-1.1.0-rc}"
 
 if [ ! -f "$ANDROID_JAR" ]; then
     echo "ERROR: Missing $ANDROID_JAR" >&2
     exit 1
 fi
 
+for tool in cargo readelf aapt2 d8 javac keytool zip zipalign apksigner; do
+    command -v "$tool" >/dev/null || { echo "ERROR: Missing $tool" >&2; exit 1; }
+done
+
 echo "==> [1/6] Running Rust unit & integration tests..."
-cargo test --manifest-path "$RUST_DIR/Cargo.toml"
+cargo test --locked --manifest-path "$RUST_DIR/Cargo.toml"
 
 echo "==> [2/6] Building Rust release library (aarch64-linux-android)..."
-cargo build --manifest-path "$RUST_DIR/Cargo.toml" --release --target aarch64-linux-android
-SO_PATH="$RUST_DIR/target/aarch64-linux-android/release/libtrainsync.so"
+cargo build --locked --manifest-path "$RUST_DIR/Cargo.toml" --release --target aarch64-linux-android
+SO_PATH="${CARGO_TARGET_DIR:-$RUST_DIR/target}/aarch64-linux-android/release/libtrainsync.so"
 if [ ! -f "$SO_PATH" ]; then
     echo "ERROR: Missing $SO_PATH" >&2
     exit 1
@@ -29,11 +35,15 @@ fi
 echo "==> Checking ELF dynamic dependencies of libtrainsync.so..."
 NEEDED_LIBS="$(readelf -d "$SO_PATH" | grep '(NEEDED)' || true)"
 echo "$NEEDED_LIBS"
-if echo "$NEEDED_LIBS" | grep -qvE '\[(libc|libdl|libm|liblog|libandroid)\.so\]'; then
+if [[ -n "$NEEDED_LIBS" ]] && echo "$NEEDED_LIBS" | grep -qvE '\[(libc|libdl|libm|liblog|libandroid)\.so\]'; then
     echo "ERROR: Unexpected non-standard dynamic dependency in libtrainsync.so!" >&2
     exit 1
 fi
 
+# Every PT_LOAD segment must support 16 KiB pages; ZIP alignment alone is insufficient.
+readelf -lW "$SO_PATH" | awk '
+    $1 == "LOAD" { n++; if ($NF != "0x4000" && $NF != "0x10000" && $NF != "0x200000") bad=1 }
+    END { exit (!n || bad) }'
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/res_flat" "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$BUILD_DIR/apk_stage/lib/arm64-v8a" "$DIST_DIR"
 
@@ -47,8 +57,8 @@ aapt2 link \
     --java "$BUILD_DIR/gen" \
     --min-sdk-version 29 \
     --target-sdk-version 34 \
-    --version-code 1 \
-    --version-name "1.0" \
+    --version-code "$VERSION_CODE" \
+    --version-name "$VERSION_NAME" \
     -o "$BUILD_DIR/base.apk" \
     "${RES_ZIPS[@]}"
 
@@ -81,77 +91,7 @@ cp "$SO_PATH" "$BUILD_DIR/apk_stage/lib/arm64-v8a/libtrainsync.so"
 )
 
 echo "==> [6/6] Aligning, signing, and verifying APK..."
-python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/aligned.apk" <<'PY'
-import struct, sys, zipfile, zlib
-
-src_path, dst_path = sys.argv[1], sys.argv[2]
-
-with zipfile.ZipFile(src_path, 'r') as zin:
-    entries = [(info, zin.read(info.filename)) for info in zin.infolist()]
-
-# Re-write zip with 4-byte alignment for stored entries (16384-byte for .so)
-out_chunks = []
-central_records = []
-offset = 0
-
-for info, data in entries:
-    is_stored = info.compress_type == zipfile.ZIP_STORED
-    align = 16384 if (is_stored and info.filename.endswith('.so')) else (4 if is_stored else 1)
-
-    fname = info.filename.encode('utf-8')
-    base_header_len = 30 + len(fname)
-    extra_pad = b''
-    if align > 1:
-        rem = (offset + base_header_len) % align
-        if rem != 0:
-            pad_len = align - rem
-            extra_pad = b'\x00' * pad_len
-
-    crc = zlib.crc32(data) & 0xFFFFFFFF
-    if is_stored:
-        comp_data = data
-        comp_size = len(data)
-    else:
-        comp_obj = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
-        comp_data = comp_obj.compress(data) + comp_obj.flush()
-        comp_size = len(comp_data)
-
-    dos_time = (info.date_time[3] << 11) | (info.date_time[4] << 5) | (info.date_time[5] // 2)
-    dos_date = ((max(1980, info.date_time[0]) - 1980) << 9) | (info.date_time[1] << 5) | info.date_time[2]
-
-    local_hdr = struct.pack(
-        '<IHHHHHIIIHH',
-        0x04034B50, 20, info.flag_bits & ~0x8, info.compress_type,
-        dos_time, dos_date, crc, comp_size, len(data), len(fname), len(extra_pad)
-    )
-    if align > 1:
-        assert (offset + len(local_hdr) + len(fname) + len(extra_pad)) % align == 0
-
-    central_hdr = struct.pack(
-        '<IHHHHHHIIIHHHHHII',
-        0x02014B50, 20, 20, info.flag_bits & ~0x8, info.compress_type,
-        dos_time, dos_date, crc, comp_size, len(data), len(fname), 0, 0, 0, 0,
-        info.external_attr, offset
-    )
-    central_records.append(central_hdr + fname)
-
-    chunk = local_hdr + fname + extra_pad + comp_data
-    out_chunks.append(chunk)
-    offset += len(chunk)
-
-cd_offset = offset
-cd_data = b''.join(central_records)
-eocd = struct.pack(
-    '<IHHHHIIH',
-    0x06054B50, 0, 0, len(central_records), len(central_records), len(cd_data), cd_offset, 0
-)
-
-with open(dst_path, 'wb') as f:
-    for c in out_chunks:
-        f.write(c)
-    f.write(cd_data)
-    f.write(eocd)
-PY
+zipalign -f -P 16 4 "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/aligned.apk"
 
 if [ ! -f "$KEYSTORE" ]; then
     keytool -genkeypair \
@@ -177,9 +117,12 @@ apksigner sign \
     "$BUILD_DIR/aligned.apk"
 
 apksigner verify --verbose --print-certs "$OUT_APK"
+zipalign -c -P 16 4 "$OUT_APK"
 echo "==> APK badging check:"
-aapt2 dump badging "$OUT_APK" | head -n 20
+aapt2 dump badging "$OUT_APK" > "$BUILD_DIR/badging.txt"
+sed -n '1,20p' "$BUILD_DIR/badging.txt"
 echo "==> APK contents:"
 unzip -l "$OUT_APK"
 ls -lh "$OUT_APK"
+echo "TEST-KEY APK: not a signed update for an existing release installation."
 echo "BUILD_AND_VERIFY_OK: $OUT_APK"
