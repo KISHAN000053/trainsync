@@ -10,7 +10,8 @@ use crate::proto;
 
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const MAX_HTTP_HEAD: usize = 8192;
-const MAX_WS_CLIENT_PAYLOAD: usize = 65_536;
+// The listener sends 9-byte binary clock packets and WS control frames <=125 bytes.
+const MAX_WS_CLIENT_PAYLOAD: usize = 125;
 const MAX_CONNECTIONS: usize = crate::hub::MAX_CLIENTS + 16;
 const HEADER_DEADLINE: Duration = Duration::from_secs(3);
 const FRAME_DEADLINE: Duration = Duration::from_secs(3);
@@ -111,6 +112,13 @@ impl Drop for ServerHandle {
     }
 }
 
+fn peer_is_local(peer: SocketAddr) -> bool {
+    match peer.ip() {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
+        std::net::IpAddr::V6(_) => false, // current server is IPv4-only
+    }
+}
+
 fn accept_loop(listener: TcpListener, hub: Arc<BroadcastHub>, running: Arc<AtomicBool>, token: Arc<String>) {
     let connections = Arc::new(AtomicUsize::new(0));
     while running.load(Ordering::Acquire) {
@@ -119,6 +127,10 @@ fn accept_loop(listener: TcpListener, hub: Arc<BroadcastHub>, running: Arc<Atomi
                 if !running.load(Ordering::Acquire) {
                     let _ = stream.shutdown(Shutdown::Both);
                     break;
+                }
+                if !peer_is_local(peer_addr) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
                 }
                 // Only the accept thread increments; workers only release permits.
                 if connections.load(Ordering::Acquire) >= MAX_CONNECTIONS {
@@ -155,6 +167,9 @@ struct ParsedRequest {
     ws_key: Option<String>,
     host: Option<String>,
     origin: Option<String>,
+    http_version: String,
+    ws_version: Option<String>,
+    connection_upgrade: bool,
     upgrade_ws: bool,
     leftover: Vec<u8>,
 }
@@ -196,6 +211,7 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/");
+    let http_version = parts.next().unwrap_or("").to_string();
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (target.to_string(), String::new()),
@@ -204,6 +220,8 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
     let mut ws_key = None;
     let mut host = None;
     let mut origin = None;
+    let mut ws_version = None;
+    let mut connection_upgrade = false;
     let mut upgrade_ws = false;
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
@@ -218,7 +236,15 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate Origin"));
                 }
             } else if name.eq_ignore_ascii_case("sec-websocket-key") {
-                ws_key = Some(val.to_string());
+                if ws_key.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate WS key"));
+                }
+            } else if name.eq_ignore_ascii_case("sec-websocket-version") {
+                if ws_version.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate WS version"));
+                }
+            } else if name.eq_ignore_ascii_case("connection") {
+                connection_upgrade |= val.split(',').any(|part| part.trim().eq_ignore_ascii_case("upgrade"));
             } else if name.eq_ignore_ascii_case("upgrade") && val.eq_ignore_ascii_case("websocket") {
                 upgrade_ws = true;
             }
@@ -232,6 +258,9 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
         ws_key,
         host,
         origin,
+        http_version,
+        ws_version,
+        connection_upgrade,
         upgrade_ws,
         leftover,
     })
@@ -252,6 +281,19 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
+fn token_matches(provided: &str, expected: &str) -> bool {
+    if provided.len() != expected.len() { return false; }
+    provided.bytes().zip(expected.bytes()).fold(0u8, |diff, (a,b)| diff | (a ^ b)) == 0
+}
+
+fn ws_key_valid(key: &str) -> bool {
+    // RFC6455 key is a Base64-encoded 16-byte nonce: exactly 22 data chars and ==.
+    let b = key.as_bytes();
+    b.len() == 24 && b[22..] == *b"==" &&
+        b[..22].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/') &&
+        matches!(b[21], b'A' | b'Q' | b'g' | b'w')
+}
+
 fn write_http_response(
     stream: &mut TcpStream,
     status: &str,
@@ -260,7 +302,7 @@ fn write_http_response(
     head_only: bool,
 ) -> io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -325,7 +367,7 @@ fn handle_connection(
         "/check" => {
             if !expected_token.is_empty() {
                 let provided = query_param(&req.query, "t").unwrap_or("");
-                if provided != expected_token.as_str() {
+                if !token_matches(provided, expected_token.as_str()) {
                     let _ = write_http_response(
                         &mut stream,
                         "403 Forbidden",
@@ -352,13 +394,17 @@ fn handle_connection(
             }
             if !expected_token.is_empty() {
                 let provided = query_param(&req.query, "t").unwrap_or("");
-                if provided != expected_token.as_str() {
+                if !token_matches(provided, expected_token.as_str()) {
                     let _ = write_http_response(&mut stream, "403 Forbidden", "text/plain", b"Invalid token", false);
                     return;
                 }
             }
 
-            let Some(ws_key) = req.ws_key.as_deref().filter(|_| req.upgrade_ws) else {
+            let Some(ws_key) = req.ws_key.as_deref().filter(|key| {
+                req.upgrade_ws && req.connection_upgrade && req.http_version == "HTTP/1.1"
+                    && req.host.as_deref().is_some_and(|h| !h.is_empty())
+                    && req.ws_version.as_deref() == Some("13") && ws_key_valid(key)
+            }) else {
                 let _ = write_http_response(
                     &mut stream,
                     "400 Bad Request",
@@ -660,6 +706,73 @@ mod tests {
         srv.stop();
     }
 
+    fn first_http_line(port: u16, req: &[u8]) -> String {
+        use std::io::BufRead;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(req).unwrap();
+        let mut response = String::new();
+        BufReader::new(stream).read_line(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn websocket_requires_valid_upgrade_headers() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        for bad in [
+            &b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"[..],
+            &b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 12\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"[..],
+            &b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: bad\r\n\r\n"[..],
+        ] {
+            let line = first_http_line(srv.port(), bad);
+            assert!(line.starts_with("HTTP/1.1 400"), "malformed upgrade accepted: {line}");
+        }
+    }
+
+    #[test]
+    fn peer_addresses_and_token_policy() {
+        for ip in ["127.0.0.1:3000", "192.168.43.3:3000", "10.1.2.3:3000", "172.16.4.5:3000"] {
+            assert!(peer_is_local(ip.parse().unwrap()));
+        }
+        for ip in ["203.0.113.5:3000", "100.64.0.1:3000", "169.254.4.5:3000", "[::1]:3000"] {
+            assert!(!peer_is_local(ip.parse().unwrap()));
+        }
+        assert!(token_matches("ABCDE", "ABCDE"));
+        assert!(!token_matches("ABCDE", "ABCDF"));
+        assert!(!token_matches("ABCD", "ABCDE"));
+    }
+
+    #[test]
+    fn slowly_trickling_header_has_absolute_deadline() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(b"G").unwrap();
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(1100));
+            let _ = stream.write_all(b"E");
+        }
+        let mut response = Vec::new();
+        match stream.read_to_end(&mut response) {
+            Ok(_) => {},
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {},
+            Err(e) => panic!("trickle header not closed at absolute deadline: {e}"),
+        }
+        assert!(!response.starts_with(b"HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn invite_page_has_privacy_headers() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(b"GET /?t=TOK42 HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.contains("Referrer-Policy: no-referrer"));
+        assert!(response.contains("X-Frame-Options: DENY"));
+    }
+
     #[test]
     fn browser_origin_cannot_cross_rooms() {
         let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
@@ -712,7 +825,7 @@ mod tests {
         }
         let mut ninth = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
         ninth.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        ninth.write_all(b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+        ninth.write_all(b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
         let mut denied = String::new();
         ninth.read_to_string(&mut denied).unwrap();
         assert!(denied.starts_with("HTTP/1.1 503"));

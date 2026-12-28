@@ -130,6 +130,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        detectEndedRoom();
         if (!explicitlyStopped) {
             ensureServerStarted();
         }
@@ -295,33 +296,52 @@ public class MainActivity extends Activity {
             stopService(svc);
         } catch (Throwable ignored) {
         }
-        if (serverRunning) {
-            try {
-                NativeBridge.stopServer();
-            } catch (Throwable t) {
-                Log.w(TAG, "stopServer error", t);
-            }
-            serverRunning = false;
+        try {
+            NativeBridge.stopServer();
+        } catch (Throwable t) {
+            Log.w(TAG, "stopServer error", t);
         }
+        serverRunning = false;
         roomToken = generateToken(12);
         updateShareLinkAndQr();
         refreshStatsAndUi();
     }
 
+    // Native room can end while Activity is paused (notification Stop).
+    // A cached "running" flag must never resurrect its old invite on resume.
+    private void detectEndedRoom() {
+        if (!serverRunning) return;
+        try {
+            if (!NativeBridge.isServerRunning()) {
+                serverRunning = false;
+                explicitlyStopped = true;
+                roomToken = generateToken(12);
+                updateShareLinkAndQr();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Native room state check failed", t);
+        }
+    }
+
     private boolean ensureServerStarted() {
         try {
-            if (NativeBridge.isServerRunning()) {
+            boolean nativeRunning = NativeBridge.isServerRunning();
+            if (nativeRunning) {
                 String active = NativeBridge.getActiveToken();
                 if (active != null && active.equals(roomToken)) {
                     serverRunning = true;
                     return true;
                 }
+            } else if (serverRunning) {
+                // User may explicitly start before the next status poll noticed Stop.
+                roomToken = generateToken(12);
             }
             boolean ok = NativeBridge.startServer(SERVER_PORT, roomToken, SAMPLE_RATE, CHANNELS);
             serverRunning = ok;
             if (!ok) {
                 Log.w(TAG, "NativeBridge.startServer returned false");
             }
+            updateShareLinkAndQr();
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start native server", t);
             serverRunning = false;
@@ -396,6 +416,13 @@ public class MainActivity extends Activity {
     }
 
     private void updateShareLinkAndQr() {
+        if (!serverRunning) {
+            currentShareUrl = "";
+            lastQrUrl = "";
+            tvShareUrl.setText("Start sharing or refresh to open room");
+            ivQrCode.setImageBitmap(null);
+            return;
+        }
         String ip = getBestLocalIpAddress();
         if (ip == null) {
             tvIpNote.setVisibility(View.VISIBLE);
@@ -467,6 +494,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshStatsAndUi() {
+        detectEndedRoom();
         int count = 0;
         String statsJson = "";
         if (serverRunning || AudioShareService.isRunning()) {

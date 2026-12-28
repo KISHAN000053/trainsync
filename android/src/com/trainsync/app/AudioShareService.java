@@ -109,6 +109,13 @@ public class AudioShareService extends Service {
 
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            // Notification Stop ends the room, not just the current audio source.
+            // Close listener sockets before broadcasting inactive state.
+            try {
+                NativeBridge.stopServer();
+            } catch (Throwable t) {
+                Log.w(TAG, "Could not stop room server", t);
+            }
             stopEverythingAndSelf();
             return START_NOT_STICKY;
         }
