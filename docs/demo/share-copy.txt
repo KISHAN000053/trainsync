@@ -1,0 +1,1 @@
+One movie, more listeners. TrainSync broadcasts permitted Android audio over your local hotspot so friends can join from a browser and adjust their own sync. See the open-source project: https://github.com/KISHAN000053/trainsync

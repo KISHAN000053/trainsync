@@ -1,0 +1,255 @@
+{
+  "fixture": "actual Rust sim_host, generated PCM, two Chromium mobile viewports on loopback",
+  "host_ready": true,
+  "events": [
+    {
+      "name": "waiting",
+      "receivers": [
+        {
+          "status": "Disconnected",
+          "frames": "0",
+          "format": "-- / --",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 0",
+          "clock": "Clock: waiting",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Disconnected",
+          "frames": "0",
+          "format": "-- / --",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 0",
+          "clock": "Clock: waiting",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "stream0",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "73",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 0",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "89",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 1",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "stream1",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "223",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 5",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "239",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 8",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "stream2",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "343",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 7",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "349",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "stream3",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "453",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 7",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "459",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "tune0",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "603",
+          "format": "48 kHz / 2ch",
+          "lip": "-50 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 12",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "609",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "180 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "tune1",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "703",
+          "format": "48 kHz / 2ch",
+          "lip": "-50 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 12",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "709",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "180 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "tune2",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "793",
+          "format": "48 kHz / 2ch",
+          "lip": "-50 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 1 \u00b7 Drops: 14",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "799",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "180 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "tune3",
+      "receivers": [
+        {
+          "status": "Live Synced",
+          "frames": "893",
+          "format": "48 kHz / 2ch",
+          "lip": "-50 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 1 \u00b7 Drops: 14",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Live Synced",
+          "frames": "899",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "180 ms",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
+          "clock": "Clock: calibrated",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    }
+  ],
+  "browser_errors": [],
+  "verified": true,
+  "source_sha": "3da43d45fe3e1d2e9c74c540464f9971cb6e608d",
+  "browser": "Chromium 158.0.8127.0, scratch-only @sparticuz/chromium 158.0.1",
+  "viewport": "390x900 CSS, DPR2, mobile/touch",
+  "physical_earbuds_tested": false
+}
