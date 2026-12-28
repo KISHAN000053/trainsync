@@ -1,6 +1,6 @@
 use std::io::{self, Cursor, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -10,10 +10,13 @@ use crate::proto;
 
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const MAX_HTTP_HEAD: usize = 8192;
-const MAX_WS_CLIENT_PAYLOAD: usize = 65_536;
+// The listener sends 9-byte binary clock packets and WS control frames <=125 bytes.
+const MAX_WS_CLIENT_PAYLOAD: usize = 125;
 const MAX_CONNECTIONS: usize = crate::hub::MAX_CLIENTS + 16;
 const HEADER_DEADLINE: Duration = Duration::from_secs(3);
 const FRAME_DEADLINE: Duration = Duration::from_secs(3);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+const PEER_TIMEOUT_MS: u64 = 15_000;
 
 struct ConnectionPermit(Arc<AtomicUsize>);
 impl Drop for ConnectionPermit {
@@ -109,6 +112,13 @@ impl Drop for ServerHandle {
     }
 }
 
+fn peer_is_local(peer: SocketAddr) -> bool {
+    match peer.ip() {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
+        std::net::IpAddr::V6(_) => false, // current server is IPv4-only
+    }
+}
+
 fn accept_loop(listener: TcpListener, hub: Arc<BroadcastHub>, running: Arc<AtomicBool>, token: Arc<String>) {
     let connections = Arc::new(AtomicUsize::new(0));
     while running.load(Ordering::Acquire) {
@@ -117,6 +127,10 @@ fn accept_loop(listener: TcpListener, hub: Arc<BroadcastHub>, running: Arc<Atomi
                 if !running.load(Ordering::Acquire) {
                     let _ = stream.shutdown(Shutdown::Both);
                     break;
+                }
+                if !peer_is_local(peer_addr) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
                 }
                 // Only the accept thread increments; workers only release permits.
                 if connections.load(Ordering::Acquire) >= MAX_CONNECTIONS {
@@ -151,6 +165,11 @@ struct ParsedRequest {
     path: String,
     query: String,
     ws_key: Option<String>,
+    host: Option<String>,
+    origin: Option<String>,
+    http_version: String,
+    ws_version: Option<String>,
+    connection_upgrade: bool,
     upgrade_ws: bool,
     leftover: Vec<u8>,
 }
@@ -192,19 +211,40 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/");
+    let http_version = parts.next().unwrap_or("").to_string();
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (target.to_string(), String::new()),
     };
 
     let mut ws_key = None;
+    let mut host = None;
+    let mut origin = None;
+    let mut ws_version = None;
+    let mut connection_upgrade = false;
     let mut upgrade_ws = false;
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
             let name = name.trim();
             let val = val.trim();
-            if name.eq_ignore_ascii_case("sec-websocket-key") {
-                ws_key = Some(val.to_string());
+            if name.eq_ignore_ascii_case("host") {
+                if host.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate Host"));
+                }
+            } else if name.eq_ignore_ascii_case("origin") {
+                if origin.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate Origin"));
+                }
+            } else if name.eq_ignore_ascii_case("sec-websocket-key") {
+                if ws_key.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate WS key"));
+                }
+            } else if name.eq_ignore_ascii_case("sec-websocket-version") {
+                if ws_version.replace(val.to_string()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "duplicate WS version"));
+                }
+            } else if name.eq_ignore_ascii_case("connection") {
+                connection_upgrade |= val.split(',').any(|part| part.trim().eq_ignore_ascii_case("upgrade"));
             } else if name.eq_ignore_ascii_case("upgrade") && val.eq_ignore_ascii_case("websocket") {
                 upgrade_ws = true;
             }
@@ -216,6 +256,11 @@ fn read_http_request(stream: &mut TcpStream) -> io::Result<ParsedRequest> {
         path,
         query,
         ws_key,
+        host,
+        origin,
+        http_version,
+        ws_version,
+        connection_upgrade,
         upgrade_ws,
         leftover,
     })
@@ -236,6 +281,19 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
+fn token_matches(provided: &str, expected: &str) -> bool {
+    if provided.len() != expected.len() { return false; }
+    provided.bytes().zip(expected.bytes()).fold(0u8, |diff, (a,b)| diff | (a ^ b)) == 0
+}
+
+fn ws_key_valid(key: &str) -> bool {
+    // RFC6455 key is a Base64-encoded 16-byte nonce: exactly 22 data chars and ==.
+    let b = key.as_bytes();
+    b.len() == 24 && b[22..] == *b"==" &&
+        b[..22].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/') &&
+        matches!(b[21], b'A' | b'Q' | b'g' | b'w')
+}
+
 fn write_http_response(
     stream: &mut TcpStream,
     status: &str,
@@ -244,7 +302,7 @@ fn write_http_response(
     head_only: bool,
 ) -> io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -309,7 +367,7 @@ fn handle_connection(
         "/check" => {
             if !expected_token.is_empty() {
                 let provided = query_param(&req.query, "t").unwrap_or("");
-                if provided != expected_token.as_str() {
+                if !token_matches(provided, expected_token.as_str()) {
                     let _ = write_http_response(
                         &mut stream,
                         "403 Forbidden",
@@ -323,15 +381,30 @@ fn handle_connection(
             let _ = write_http_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}", is_head);
         }
         "/ws" if !is_head => {
+            // Browser listeners are served by this exact HTTP origin. Raw clients
+            // may omit Origin, but still need the room token.
+            if let Some(origin) = req.origin.as_deref() {
+                let valid = req.host.as_deref().map_or(false, |host| {
+                    origin.eq_ignore_ascii_case(&format!("http://{host}"))
+                });
+                if !valid {
+                    let _ = write_http_response(&mut stream, "403 Forbidden", "text/plain", b"Invalid origin", false);
+                    return;
+                }
+            }
             if !expected_token.is_empty() {
                 let provided = query_param(&req.query, "t").unwrap_or("");
-                if provided != expected_token.as_str() {
+                if !token_matches(provided, expected_token.as_str()) {
                     let _ = write_http_response(&mut stream, "403 Forbidden", "text/plain", b"Invalid token", false);
                     return;
                 }
             }
 
-            let Some(ws_key) = req.ws_key.as_deref().filter(|_| req.upgrade_ws) else {
+            let Some(ws_key) = req.ws_key.as_deref().filter(|key| {
+                req.upgrade_ws && req.connection_upgrade && req.http_version == "HTTP/1.1"
+                    && req.host.as_deref().is_some_and(|h| !h.is_empty())
+                    && req.ws_version.as_deref() == Some("13") && ws_key_valid(key)
+            }) else {
                 let _ = write_http_response(
                     &mut stream,
                     "400 Bad Request",
@@ -389,14 +462,16 @@ fn handle_connection(
             let writer_stream = Arc::clone(&write_stream);
             let writer_slot = Arc::clone(&slot);
             let writer_running = Arc::clone(&running);
+            let last_seen = Arc::new(AtomicU64::new(proto::now_epoch_ms()));
+            let writer_seen = Arc::clone(&last_seen);
             let writer_handle = thread::Builder::new()
                 .name(format!("trainsync-w-{}", slot.id))
                 .spawn(move || {
-                    ws_writer_loop(writer_stream, writer_slot, writer_running);
+                    ws_writer_loop(writer_stream, writer_slot, writer_running, writer_seen);
                 });
 
             let mut reader = Cursor::new(req.leftover).chain(stream.try_clone().unwrap_or(stream));
-            ws_reader_loop(&mut reader, &write_stream, &slot, &running);
+            ws_reader_loop(&mut reader, &write_stream, &slot, &running, &last_seen);
 
             slot.close();
             if let Ok(ws) = write_stream.lock() {
@@ -413,43 +488,36 @@ fn handle_connection(
     }
 }
 
-fn ws_writer_loop(write_stream: Arc<Mutex<TcpStream>>, slot: Arc<ClientSlot>, running: Arc<AtomicBool>) {
+fn ws_writer_loop(
+    write_stream: Arc<Mutex<TcpStream>>,
+    slot: Arc<ClientSlot>,
+    running: Arc<AtomicBool>,
+    last_seen: Arc<AtomicU64>,
+) {
     let wait_dur = Duration::from_millis(500);
-    let mut idle_ticks = 0u32;
+    let mut last_ping = Instant::now();
     while running.load(Ordering::Acquire) {
+        if proto::now_epoch_ms().saturating_sub(last_seen.load(Ordering::Acquire)) > PEER_TIMEOUT_MS {
+            break;
+        }
+        // Heartbeat even during playback; an idle-only ping never detects a dead listener
+        // when the host keeps broadcasting.
+        if last_ping.elapsed() >= HEARTBEAT_INTERVAL {
+            last_ping = Instant::now();
+            let ping = proto::encode_ws_ping(b"hb");
+            let mut stream = write_stream.lock().unwrap_or_else(|e| e.into_inner());
+            if stream.write_all(&ping).is_err() { break; }
+        }
         match slot.pop_frame_wait(wait_dur) {
             Ok(Some(frame)) => {
-                idle_ticks = 0;
                 let res = {
-                    let mut stream = match write_stream.lock() {
-                        Ok(g) => g,
-                        Err(e) => e.into_inner(),
-                    };
+                    let mut stream = write_stream.lock().unwrap_or_else(|e| e.into_inner());
                     stream.write_all(&frame)
                 };
-                if res.is_err() {
-                    break;
-                }
+                if res.is_err() { break; }
                 slot.mark_sent();
             }
-            Ok(None) => {
-                idle_ticks += 1;
-                // Send lightweight WS heartbeat every ~5s of silence so dead sockets don't hold slots.
-                if idle_ticks >= 10 {
-                    idle_ticks = 0;
-                    let ping = proto::encode_ws_ping(b"hb");
-                    let res = {
-                        let mut stream = match write_stream.lock() {
-                            Ok(g) => g,
-                            Err(e) => e.into_inner(),
-                        };
-                        stream.write_all(&ping)
-                    };
-                    if res.is_err() {
-                        break;
-                    }
-                }
-            }
+            Ok(None) => {}
             Err(()) => break,
         }
     }
@@ -492,11 +560,14 @@ fn ws_reader_loop<R: Read>(
     write_stream: &Arc<Mutex<TcpStream>>,
     slot: &Arc<ClientSlot>,
     running: &Arc<AtomicBool>,
+    last_seen: &AtomicU64,
 ) {
     while running.load(Ordering::Acquire) && !slot.is_closed() {
         let mut frame_reader = FrameRead { reader, started: None };
         match proto::read_client_ws_frame(&mut frame_reader, MAX_WS_CLIENT_PAYLOAD) {
-            Ok(frame) => match frame.opcode {
+            Ok(frame) => {
+                last_seen.store(proto::now_epoch_ms(), Ordering::Release);
+                match frame.opcode {
                 proto::OP_BINARY => {
                     if let Some(pong_pkt) = proto::build_clock_sync_pong(&frame.payload, proto::now_epoch_ms()) {
                         let ws_pong = proto::encode_ws_binary(&pong_pkt);
@@ -528,6 +599,7 @@ fn ws_reader_loop<R: Read>(
                 }
                 proto::OP_TEXT | proto::OP_PONG | proto::OP_CONTINUATION => {}
                 _ => break,
+                }
             },
             Err(err) if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::TimedOut => {
                 continue;
@@ -634,6 +706,85 @@ mod tests {
         srv.stop();
     }
 
+    fn first_http_line(port: u16, req: &[u8]) -> String {
+        use std::io::BufRead;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(req).unwrap();
+        let mut response = String::new();
+        BufReader::new(stream).read_line(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn websocket_requires_valid_upgrade_headers() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        for bad in [
+            &b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"[..],
+            &b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 12\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"[..],
+            &b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: bad\r\n\r\n"[..],
+        ] {
+            let line = first_http_line(srv.port(), bad);
+            assert!(line.starts_with("HTTP/1.1 400"), "malformed upgrade accepted: {line}");
+        }
+    }
+
+    #[test]
+    fn peer_addresses_and_token_policy() {
+        for ip in ["127.0.0.1:3000", "192.168.43.3:3000", "10.1.2.3:3000", "172.16.4.5:3000"] {
+            assert!(peer_is_local(ip.parse().unwrap()));
+        }
+        for ip in ["203.0.113.5:3000", "100.64.0.1:3000", "169.254.4.5:3000", "[::1]:3000"] {
+            assert!(!peer_is_local(ip.parse().unwrap()));
+        }
+        assert!(token_matches("ABCDE", "ABCDE"));
+        assert!(!token_matches("ABCDE", "ABCDF"));
+        assert!(!token_matches("ABCD", "ABCDE"));
+    }
+
+    #[test]
+    fn slowly_trickling_header_has_absolute_deadline() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(b"G").unwrap();
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(1100));
+            let _ = stream.write_all(b"E");
+        }
+        let mut response = Vec::new();
+        match stream.read_to_end(&mut response) {
+            Ok(_) => {},
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {},
+            Err(e) => panic!("trickle header not closed at absolute deadline: {e}"),
+        }
+        assert!(!response.starts_with(b"HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn invite_page_has_privacy_headers() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(b"GET /?t=TOK42 HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.contains("Referrer-Policy: no-referrer"));
+        assert!(response.contains("X-Frame-Options: DENY"));
+    }
+
+    #[test]
+    fn browser_origin_cannot_cross_rooms() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nOrigin: http://different.local\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 403"));
+        assert_eq!(srv.hub().connected_count(), 0);
+    }
+
     #[test]
     fn empty_room_token_is_rejected() {
         assert!(ServerHandle::start(0, String::new(), 48_000, 2).is_err());
@@ -674,7 +825,7 @@ mod tests {
         }
         let mut ninth = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
         ninth.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        ninth.write_all(b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+        ninth.write_all(b"GET /ws?t=TOK42 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
         let mut denied = String::new();
         ninth.read_to_string(&mut denied).unwrap();
         assert!(denied.starts_with("HTTP/1.1 503"));
@@ -701,6 +852,42 @@ mod tests {
         assert_eq!(srv.hub().connected_count(), 0);
         let (_new, _) = connect_ws(srv.port(), "/ws?t=TOK42");
         assert_eq!(srv.hub().connected_count(), 1);
+    }
+
+    #[test]
+    fn slow_socket_does_not_block_fast_peer() {
+        let srv = ServerHandle::start(0, "TOK42".to_string(), 48_000, 2).unwrap();
+        let (_slow, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        let (mut fast, _) = connect_ws(srv.port(), "/ws?t=TOK42");
+        let frames = 1600u32;
+        let reader = thread::spawn(move || {
+            let mut last_seq = 0;
+            let mut received = 0;
+            loop {
+                let f = proto::read_ws_frame(&mut fast, 32768).unwrap();
+                if f.opcode == proto::OP_PING {
+                    fast.get_mut().write_all(&proto::encode_ws_frame_masked(true, proto::OP_PONG, &f.payload, [1,2,3,4])).unwrap();
+                    continue;
+                }
+                let seq = u32::from_le_bytes(f.payload[1..5].try_into().unwrap());
+                assert!(seq > last_seq);
+                last_seq = seq;
+                received += 1;
+                if seq == frames { break; }
+            }
+            received
+        });
+        // Intentional accelerated pressure: 26MB, much faster than real 1920-byte/10ms PCM.
+        let payload = vec![0u8; 16_384];
+        let started = Instant::now();
+        for i in 1..=frames {
+            srv.hub().push_audio_frame(&payload, proto::now_epoch_ms());
+            thread::sleep((started + Duration::from_millis(i as u64 * 2)).saturating_duration_since(Instant::now()));
+        }
+        assert!(started.elapsed() < Duration::from_secs(7), "host was blocked by slow peer");
+        assert!(reader.join().unwrap() > frames * 9 / 10);
+        let stats = srv.hub().snapshot_stats();
+        assert!(stats.clients.iter().find(|c| c.id == 1).map_or(true, |c| c.frames_dropped > 0));
     }
 
     #[test]

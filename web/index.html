@@ -548,7 +548,7 @@
       </div>
 
       <div id="tokenBox" class="active-controls" hidden style="grid-template-columns: 1fr auto; margin-top: 2px;">
-        <input id="tokenInput" type="text" maxlength="16" placeholder="Enter 6-char room code" autocomplete="off" autocapitalize="characters" style="min-height:48px; border-radius:12px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); padding:0 12px; font-family:var(--mono); font-size:0.95rem; text-transform:uppercase;" />
+        <input id="tokenInput" type="text" maxlength="16" placeholder="Enter room code" autocomplete="off" autocapitalize="characters" style="min-height:48px; border-radius:12px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); padding:0 12px; font-family:var(--mono); font-size:0.95rem; text-transform:uppercase;" />
         <button id="tokenApplyBtn" class="btn-secondary" type="button" style="padding:0 16px; min-height:48px;">Join</button>
       </div>
 
@@ -655,6 +655,10 @@
       const MIN_TARGET_BUFFER_SEC = 0.015;
       const MAX_RECONNECT_DELAY_MS = 8000;
       const BASE_RECONNECT_DELAY_MS = 500;
+      const CONNECTION_TIMEOUT_MS = 8000;
+      const PONG_TIMEOUT_MS = 8000;
+      const AUDIO_IDLE_MS = 2000;
+      const WATCHDOG_INTERVAL_MS = 500;
 
       // DOM elements
       const statusBadge = document.getElementById('statusBadge');
@@ -714,10 +718,16 @@
         ws: null,
         wsStatus: 'disconnected', // 'disconnected' | 'connecting' | 'synced'
         wsHadOpen: false,
+        socketGeneration: 0,
         tokenOverride: '',
         reconnectAttempt: 0,
         reconnectTimer: null,
         pingTimer: null,
+        watchdogTimer: null,
+        connectionStartedMs: null,
+        lastPongMs: null,
+        lastAudioMs: null,
+        lastClockPingMs: null,
         metricsTimer: null,
         wakeLock: null,
 
@@ -781,6 +791,7 @@
       }
 
       function setStatus(status, hintText) {
+        if (state.wsStatus === status && heroHint.textContent === hintText) return;
         state.wsStatus = status;
         statusBadge.className = 'status-badge ' + status;
         if (status === 'disconnected') {
@@ -843,10 +854,8 @@
       function unlockMobileAudio() {
         ensureAudioContext(state.streamSampleRate || 48000);
         const ctx = state.audioCtx;
-        if (ctx.state !== 'running') {
+        if (ctx.state === 'suspended') {
           ctx.resume().catch(() => {});
-          state.droppedFrames += 1;
-          return;
         }
         // Play 1-sample silent buffer inside user gesture for iOS Safari unlock
         try {
@@ -903,11 +912,11 @@
         const frameCount = Math.floor(pcmBytes / bytesPerFrame);
         if (frameCount <= 0) return;
 
-        // Sequence tracking (ignore stale out-of-order duplicates unless server reset)
+        // A reconnect resets lastSeq. Within a socket, sequence gaps represent skipped PCM.
         if (state.lastSeq !== null) {
-          if (seq <= state.lastSeq && state.lastSeq - seq < 1000) {
-            return;
-          }
+          const delta = (seq - state.lastSeq) >>> 0;
+          if (delta === 0 || delta >= 0x80000000) return;
+          state.droppedFrames += delta - 1;
         }
         state.lastSeq = seq;
 
@@ -920,8 +929,11 @@
         state.framesReceived += 1;
 
         const ctx = state.audioCtx;
-        if (ctx.state === 'suspended') {
+        if (ctx.state !== 'running') {
           ctx.resume().catch(() => {});
+          stopAllScheduledAudio();
+          state.droppedFrames += 1;
+          return;
         }
 
         const now = ctx.currentTime;
@@ -1034,6 +1046,7 @@
         const startAt = state.nextPlayTime;
         source.start(startAt);
         state.nextPlayTime = startAt + chunkDurSec;
+        return true;
       }
 
       // Clock Sync
@@ -1042,7 +1055,8 @@
         const buf = new ArrayBuffer(9);
         const dv = new DataView(buf);
         dv.setUint8(0, MSG_CLOCK_PING);
-        writeU64LE(dv, 1, performance.now());
+        state.lastClockPingMs = Math.round(performance.now());
+        writeU64LE(dv, 1, state.lastClockPingMs);
         try {
           state.ws.send(buf);
         } catch (_) {}
@@ -1095,14 +1109,63 @@
         try {
           const tok = getRoomToken();
           const query = tok ? ('?t=' + encodeURIComponent(tok)) : location.search;
-          const res = await fetch('/check' + query, { cache: 'no-store' });
-          return res.status === 403;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3000);
+          try {
+            const res = await fetch('/check' + query, { cache: 'no-store', signal: controller.signal });
+            return res.status === 403;
+          } finally {
+            clearTimeout(timer);
+          }
         } catch (_) {
           return false;
         }
       }
 
+      function refreshStreamStatus() {
+        if (!state.joined || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+        const now = performance.now();
+        if (state.lastPongMs === null || now - state.lastPongMs > PONG_TIMEOUT_MS) {
+          setStatus('connecting', 'Connected · checking host clock');
+        } else if (state.lastAudioMs === null || now - state.lastAudioMs > AUDIO_IDLE_MS) {
+          setStatus('connecting', 'Host reachable · waiting for audio');
+        } else {
+          setStatus('synced', state.muted ? 'Audio muted (connection stays synced)' : 'Receiving scheduled audio');
+        }
+      }
+
+      function abandonStalledSocket(ws) {
+        if (!state.joined || state.ws !== ws) return;
+        state.socketGeneration++;
+        state.ws = null;
+        clearTimers();
+        stopAllScheduledAudio();
+        try {
+          ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+          ws.close();
+        } catch (_) {}
+        scheduleReconnect();
+      }
+
+      function checkConnectionLiveness(ws) {
+        if (!state.joined || state.ws !== ws) return;
+        const now = performance.now();
+        if (ws.readyState === WebSocket.CONNECTING) {
+          if (now - state.connectionStartedMs > CONNECTION_TIMEOUT_MS) abandonStalledSocket(ws);
+          return;
+        }
+        if (ws.readyState !== WebSocket.OPEN || now - (state.lastPongMs ?? state.connectionStartedMs) > PONG_TIMEOUT_MS) {
+          abandonStalledSocket(ws);
+          return;
+        }
+        refreshStreamStatus();
+      }
+
       function clearTimers() {
+        if (state.watchdogTimer !== null) {
+          clearInterval(state.watchdogTimer);
+          state.watchdogTimer = null;
+        }
         if (state.pingTimer !== null) {
           clearInterval(state.pingTimer);
           state.pingTimer = null;
@@ -1116,6 +1179,10 @@
       function connectWebSocket() {
         if (!state.joined) return;
         clearTimers();
+        const generation = ++state.socketGeneration;
+        state.connectionStartedMs = performance.now();
+        state.lastPongMs = state.lastAudioMs = state.lastClockPingMs = null;
+        stopAllScheduledAudio();
 
         if (state.ws) {
           try {
@@ -1143,6 +1210,7 @@
         ws.binaryType = 'arraybuffer';
         state.ws = ws;
         state.wsHadOpen = false;
+        state.watchdogTimer = setInterval(() => checkConnectionLiveness(ws), WATCHDOG_INTERVAL_MS);
 
         ws.onopen = () => {
           if (!state.joined || state.ws !== ws) return;
@@ -1153,7 +1221,8 @@
           state.clockOffsetMs = null;
           state.rttMs = null;
           state.lastSeq = null;
-          setStatus('synced', state.muted ? 'Connected (Muted)' : 'Synced and streaming audio');
+          state.connectionStartedMs = performance.now();
+          refreshStreamStatus();
           sendClockPing();
           state.pingTimer = setInterval(sendClockPing, CLOCK_PING_INTERVAL_MS);
         };
@@ -1186,9 +1255,19 @@
 
           const msgType = dv.getUint8(0);
           if (msgType === MSG_AUDIO) {
-            schedulePcm16Frame(dv, dv.byteLength);
+            if (schedulePcm16Frame(dv, dv.byteLength)) {
+              state.lastAudioMs = performance.now();
+              refreshStreamStatus();
+            }
           } else if (msgType === MSG_CLOCK_PONG) {
+            // Only a timely reply to this socket's most recent ping proves liveness.
+            if (dv.byteLength !== 17 || state.lastClockPingMs === null ||
+                readU64LE(dv, 1) !== state.lastClockPingMs ||
+                performance.now() - state.lastClockPingMs > PONG_TIMEOUT_MS) return;
             handleClockPong(dv, dv.byteLength);
+            state.lastPongMs = performance.now();
+            state.lastClockPingMs = null;
+            refreshStreamStatus();
           }
         };
 
@@ -1204,7 +1283,7 @@
           if (state.joined) {
             if (!state.wsHadOpen) {
               checkTokenMismatch().then((isForbidden) => {
-                if (!state.joined || state.ws !== null || state.reconnectTimer !== null) return;
+                if (!state.joined || state.socketGeneration !== generation || state.ws !== null || state.reconnectTimer !== null) return;
                 if (isForbidden) {
                   tokenBox.hidden = false;
                   setStatus('disconnected', 'Room code required or invalid — check host phone');
@@ -1290,6 +1369,7 @@
 
       function leaveAudio() {
         state.joined = false;
+        state.socketGeneration++;
         clearTimers();
 
         if (state.metricsTimer !== null) {
@@ -1323,7 +1403,7 @@
         updateGain(false);
         updateMuteButton();
         if (state.joined && state.wsStatus === 'synced') {
-          heroHint.textContent = state.muted ? 'Audio muted (connection stays synced)' : 'Synced and streaming audio';
+          refreshStreamStatus();
         }
       }
 
@@ -1414,7 +1494,7 @@
         if (state.rttMs !== null && state.joined) {
           metricRtt.textContent = state.rttMs + ' ms';
           // Internal offset relates two different time origins, not measured skew.
-          metricClockSub.textContent = state.clockOffsetMs !== null ? 'Clock: calibrated' : 'Clock: waiting';
+          metricClockSub.textContent = state.lastPongMs !== null && performance.now() - state.lastPongMs <= PONG_TIMEOUT_MS ? 'Clock: estimated (not output delay)' : 'Clock: waiting';
         } else {
           metricRtt.textContent = '-- ms';
           metricClockSub.textContent = 'Clock: waiting';

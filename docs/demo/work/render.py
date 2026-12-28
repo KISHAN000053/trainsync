@@ -1,12 +1,11 @@
 from PIL import Image,ImageDraw,ImageFont
 from pathlib import Path
-import numpy as np, math, subprocess
+import numpy as np, math, subprocess, os
 from functools import lru_cache
 out=Path(__file__).resolve().parent
-W,H=1920,1080; FPS=30; DUR=25
-F='/usr/share/fonts/truetype/artifacts/raleway/Raleway_700Bold.ttf'
-R='/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
-B='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+W,H=1920,1080; FPS=30; DUR=29
+R=os.environ.get("FONT_REGULAR","/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+B=os.environ.get("FONT_BOLD","/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 @lru_cache(maxsize=None)
 def ft(n,b=False):return ImageFont.truetype(B if b else R,n)
 white='#f1f5f9'; muted='#94a3b8'; cyan='#22d3ee'; green='#34d399'; dark='#0b0f17'; panel='#131a26'
@@ -17,7 +16,7 @@ for c,base,v in zip(range(3),(11,15,23),(5,19,27)): bg[:,:,c]=(base+v*glow).asty
 base=Image.fromarray(bg)
 assets={}
 for f in out.glob('*.png'):
- if f.stem.startswith(('waiting-','stream','tune')):
+ if f.stem.startswith(('waiting-','stream','tune','idle-')):
   assets[f.stem]=Image.open(f).convert('RGB').resize((366,844),Image.Resampling.LANCZOS)
 def text(d,xy,s,n,color=white,bold=False): d.text(xy,s,font=ft(n,bold),fill=color)
 def wrap(d,xy,s,n,width,color=muted,bold=False,gap=12):
@@ -54,7 +53,7 @@ def draw(t):
   chip(d,100,159,"ONE HOST / MANY LISTENERS")
   text(d,(95,247),"One movie.",104,white,True)
   text(d,(95,366),"Everyone hears.",80,cyan,True)
-  wrap(d,(102,518),"Share audio over a local phone hotspot. Friends listen in their own browsers.",36,850)
+  wrap(d,(102,518),"Share permitted audio over a private phone hotspot. Friends listen in their own browsers.",36,850)
   # symbolic network graphic (not fabricated product UI)
   for a in [0,1]:
    px=1400+a*175;py=330+a*215
@@ -68,7 +67,7 @@ def draw(t):
  elif t<9.5:
   chip(d,100,148,"01 / HOST PHONE")
   text(d,(95,224),"Start on Android.",76,white,True)
-  instructions=[("1","Enable Mobile Hotspot","Mobile data may stay off."),
+  instructions=[("1","Enable private Mobile Hotspot","Use a password-protected hotspot. Mobile data may stay off."),
   ("2","Open TrainSync","Share the hotspot link or QR."),
   ("3","Test, then share audio","Choose Test Tone, then Movie / App Audio or Local File.")]
   for i,(n,a,b) in enumerate(instructions):
@@ -83,7 +82,7 @@ def draw(t):
   text(d,(92,226),"Tap to join.",82,white,True)
   wrap(d,(100,349),"Friends connect to the hotspot, open the link and tap Join Audio.",36,760)
   wrap(d,(100,535),"No receiver app installation.",32,720,cyan,True)
-  wrap(d,(100,654),"Actual app UI and generated PCM from its Rust demo host.",30,750,muted)
+  wrap(d,(100,654),"Wait for Live Synced: clock estimate + scheduled PCM. Actual browser screens.",30,750,muted)
   name='waiting' if t<10.7 else f"stream{min(3,int((t-10.7)/1.1))}"
   phone(im,930,104,366,844,name+'-1','RECEIVER A')
   phone(im,1400,104,366,844,name+'-2','RECEIVER B')
@@ -103,7 +102,15 @@ def draw(t):
   d=ImageDraw.Draw(im)
   d.rounded_rectangle((945,495,1282,675),radius=15,outline=cyan,width=3)
   d.rounded_rectangle((1415,810,1752,920),radius=15,outline=cyan,width=3)
-  text(d,(100,922),"Synthetic audio / local Chromium test",22,muted)
+  text(d,(100,922),"Clock estimate does not measure earbud delay.",22,muted)
+ elif t<25.5:
+  chip(d,95,150,"04 / HOST IDLE")
+  text(d,(95,220),"Waiting for audio.",68,white,True)
+  wrap(d,(100,355),"When the synthetic stream ends, the host is still reachable.",35,760)
+  wrap(d,(100,570),"The receiver no longer claims Live Synced until new PCM is scheduled.",31,740,cyan,True)
+  text(d,(100,920),"Actual idle-state capture • no hardware latency claim",22,muted)
+  phone(im,930,104,366,844,'idle-1','RECEIVER A')
+  phone(im,1400,104,366,844,'idle-2','RECEIVER B')
  else:
   chip(d,100,173,"READY TO TRY?")
   text(d,(95,250),"TrainSync",132,white,True)
@@ -114,16 +121,16 @@ def draw(t):
   text(d,(106,928),"Demo: actual Rust loopback host + two browser receivers. Physical earbuds not tested.",25,muted)
  # animate modest entrance via fade to dark, no crossfades between text layouts
  seg=min(t%1e9,4)
- boundaries=[3.5,9.5,15.5,21.5]
+ boundaries=[3.5,9.5,15.5,21.5,25.5]
  delta=min([abs(t-b) for b in boundaries]+[999])
  if delta<.16:im=Image.blend(Image.new('RGB',(W,H),dark),im,max(.1,delta/.16))
  return im
-for t in [0.5,5.5,10.0,12.5,16.5,20.5,23.0,3.47,9.53]:
+for t in [0.5,5.5,10.0,12.5,16.5,20.5,23.0,27.0,3.47,9.53]:
  draw(t).resize((960,540)).save(out/f"preview-{t:.2f}.jpg",quality=90)
 draw(.5).save(out.parent/'brag.jpg',quality=94)
 import sys
 if "--preview" in sys.argv: sys.exit(0)
-cmd=['ffmpeg','-y','-v','error','-f','rawvideo','-pixel_format','rgb24','-video_size',f'{W}x{H}','-framerate',str(FPS),'-i','-','-an','-c:v','libx264','-preset','fast','-crf','20','-pix_fmt','yuv420p','-movflags','+faststart',str(out.parent/'brag.mp4')]
+cmd=['ffmpeg','-y','-v','error','-f','rawvideo','-pixel_format','rgb24','-video_size',f'{W}x{H}','-framerate',str(FPS),'-i','-','-an','-c:v','libx264','-preset','fast','-crf','20','-pix_fmt','yuv420p','-movflags','+faststart',str(out.parent/'TrainSync-demo.mp4')]
 p=subprocess.Popen(cmd,stdin=subprocess.PIPE)
 for i in range(FPS*DUR):
  p.stdin.write(draw(.5 if i==0 else i/FPS).tobytes())

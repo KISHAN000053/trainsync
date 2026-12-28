@@ -10,8 +10,10 @@ fn main() {
     let token = args.get(1).cloned().unwrap_or_else(|| "SIM123".to_string());
     let frames: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(600);
     let wait_for_clients: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+    // Optional port permits deterministic host interruption/restart acceptance tests.
+    let requested_port: u16 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
 
-    let srv = ServerHandle::start(0, token.clone(), 48_000, 2).expect("failed to start sim server");
+    let srv = ServerHandle::start(requested_port, token.clone(), 48_000, 2).expect("failed to start sim server");
     println!("SIM_READY port={} token={}", srv.port(), token);
     let _ = io::stdout().flush();
 

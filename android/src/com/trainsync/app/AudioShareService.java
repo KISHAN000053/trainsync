@@ -71,7 +71,7 @@ public class AudioShareService extends Service {
     private static volatile int currentMode = MODE_IDLE;
     private static volatile String statusMessage = "Ready";
 
-    private final AtomicBoolean workerActive = new AtomicBoolean(false);
+    private volatile AtomicBoolean workerActive = new AtomicBoolean(false);
     private volatile String pendingError = null;
     private Thread workerThread;
     private MediaProjection mediaProjection;
@@ -109,6 +109,13 @@ public class AudioShareService extends Service {
 
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            // Notification Stop ends the room, not just the current audio source.
+            // Close listener sockets before broadcasting inactive state.
+            try {
+                NativeBridge.stopServer();
+            } catch (Throwable t) {
+                Log.w(TAG, "Could not stop room server", t);
+            }
             stopEverythingAndSelf();
             return START_NOT_STICKY;
         }
@@ -116,17 +123,24 @@ public class AudioShareService extends Service {
         stopWorker();
         pendingError = null;
 
-        if (ACTION_START_CAPTURE.equals(action)) {
-            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
-            Intent resultData = getParcelableIntentExtra(intent, EXTRA_RESULT_DATA);
-            startCaptureMode(resultCode, resultData);
-        } else if (ACTION_START_FILE.equals(action)) {
-            String uriStr = intent.getStringExtra(EXTRA_FILE_URI);
-            Uri fileUri = uriStr != null ? Uri.parse(uriStr) : null;
-            startFileMode(fileUri);
-        } else if (ACTION_START_TONE.equals(action)) {
-            startToneMode();
-        } else {
+        try {
+            if (ACTION_START_CAPTURE.equals(action)) {
+                int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+                Intent resultData = getParcelableIntentExtra(intent, EXTRA_RESULT_DATA);
+                startCaptureMode(resultCode, resultData);
+            } else if (ACTION_START_FILE.equals(action)) {
+                String uriStr = intent.getStringExtra(EXTRA_FILE_URI);
+                Uri fileUri = uriStr != null ? Uri.parse(uriStr) : null;
+                startFileMode(fileUri);
+            } else if (ACTION_START_TONE.equals(action)) {
+                startToneMode();
+            } else {
+                stopEverythingAndSelf();
+            }
+        } catch (SecurityException | IllegalStateException e) {
+            // Consent may be withdrawn between Activity result and service start.
+            Log.w(TAG, "Could not start audio foreground service", e);
+            pendingError = "Sharing could not start: permission or audio service unavailable";
             stopEverythingAndSelf();
         }
 
@@ -143,7 +157,8 @@ public class AudioShareService extends Service {
         stopWorker();
         releaseProjection();
         releaseLocks();
-        updateState(false, MODE_IDLE, "Stopped");
+        // Do not replace a terminal failure message emitted before stopSelf().
+        if (running) updateState(false, MODE_IDLE, "Stopped");
         super.onDestroy();
     }
 
@@ -185,21 +200,20 @@ public class AudioShareService extends Service {
             return;
         }
 
+        final MediaProjection activeProjection = mediaProjection;
         projectionCallback = new MediaProjection.Callback() {
             @Override
             public void onStop() {
                 Log.i(TAG, "MediaProjection stopped by system");
-                stopEverythingAndSelf();
+                if (mediaProjection == activeProjection) stopEverythingAndSelf();
             }
         };
         mediaProjection.registerCallback(projectionCallback, mainHandler);
 
         updateState(true, MODE_CAPTURE, "Streaming App Audio");
-        final MediaProjection activeProjection = mediaProjection;
-        startWorker("TrainSync-Capture", new Runnable() {
-            @Override
-            public void run() {
-                runCaptureLoop(activeProjection);
+        startWorker("TrainSync-Capture", new WorkerTask() {
+            @Override public void run(AtomicBoolean active) {
+                runCaptureLoop(activeProjection, active);
             }
         });
     }
@@ -215,10 +229,9 @@ public class AudioShareService extends Service {
         }
 
         updateState(true, MODE_FILE, "Streaming Local File");
-        startWorker("TrainSync-File", new Runnable() {
-            @Override
-            public void run() {
-                runFileLoop(fileUri);
+        startWorker("TrainSync-File", new WorkerTask() {
+            @Override public void run(AtomicBoolean active) {
+                runFileLoop(fileUri, active);
             }
         });
     }
@@ -228,10 +241,9 @@ public class AudioShareService extends Service {
         startForegroundTyped(notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
 
         updateState(true, MODE_TONE, "Streaming 440 Hz Test Tone");
-        startWorker("TrainSync-Tone", new Runnable() {
-            @Override
-            public void run() {
-                runToneLoop();
+        startWorker("TrainSync-Tone", new WorkerTask() {
+            @Override public void run(AtomicBoolean active) {
+                runToneLoop(active);
             }
         });
     }
@@ -244,21 +256,27 @@ public class AudioShareService extends Service {
         }
     }
 
-    private void startWorker(String name, final Runnable task) {
-        workerActive.set(true);
+    private interface WorkerTask {
+        void run(AtomicBoolean active);
+    }
+
+    private void startWorker(String name, final WorkerTask task) {
+        final AtomicBoolean active = new AtomicBoolean(true);
+        workerActive = active;
         workerThread = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    task.run();
+                    task.run(active);
                 } catch (Throwable t) {
                     Log.e(TAG, "Worker error in " + name, t);
+                    if (workerActive == active) pendingError = "Audio worker failed: " + t.getClass().getSimpleName();
                 } finally {
-                    if (workerActive.compareAndSet(true, false)) {
+                    if (active.compareAndSet(true, false)) {
                         mainHandler.post(new Runnable() {
                             @Override
                             public void run() {
-                                stopEverythingAndSelf();
+                                if (workerActive == active) stopEverythingAndSelf();
                             }
                         });
                     }
@@ -270,6 +288,8 @@ public class AudioShareService extends Service {
 
     private void stopWorker() {
         workerActive.set(false);
+        workerActive = new AtomicBoolean(false); // invalidate queued old completion callbacks
+        releaseProjection(); // unblock capture before waiting
         Thread t = workerThread;
         workerThread = null;
         if (t != null) {
@@ -280,7 +300,6 @@ public class AudioShareService extends Service {
                 Thread.currentThread().interrupt();
             }
         }
-        releaseProjection();
     }
 
     private void stopEverythingAndSelf() {
@@ -310,7 +329,7 @@ public class AudioShareService extends Service {
         }
     }
 
-    private void runCaptureLoop(MediaProjection projection) {
+    private void runCaptureLoop(MediaProjection projection, AtomicBoolean active) {
         AudioRecord recorder = null;
         try {
             AudioPlaybackCaptureConfiguration config =
@@ -338,7 +357,7 @@ public class AudioShareService extends Service {
 
             if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                 Log.e(TAG, "AudioRecord failed to initialize");
-                pendingError = "Capture init failed";
+                if (workerActive == active) pendingError = "Capture init failed";
                 return;
             }
 
@@ -349,23 +368,26 @@ public class AudioShareService extends Service {
             final long baseEpochMs = System.currentTimeMillis();
             final long baseElapsedMs = SystemClock.elapsedRealtime();
 
-            while (workerActive.get()) {
-                int read = recorder.read(frame, offset, FRAME_BYTES - offset, AudioRecord.READ_BLOCKING);
+            while (active.get()) {
+                int read = recorder.read(frame, offset, FRAME_BYTES - offset, AudioRecord.READ_NON_BLOCKING);
                 if (read > 0) {
                     offset += read;
-                    if (offset == FRAME_BYTES) {
+                    if (offset == FRAME_BYTES && active.get()) {
                         long monoMs = baseEpochMs + (SystemClock.elapsedRealtime() - baseElapsedMs);
                         NativeBridge.pushAudioFrame(frame, FRAME_BYTES, monoMs);
                         offset = 0;
                     }
                 } else if (read < 0) {
                     Log.w(TAG, "AudioRecord read error: " + read);
+                    if (workerActive == active) pendingError = "Audio capture ended (read error " + read + ")";
                     break;
+                } else {
+                    sleepUntilNs(System.nanoTime() + 2_000_000L);
                 }
             }
         } catch (SecurityException se) {
             Log.e(TAG, "Capture permission error", se);
-            pendingError = "Capture permission error";
+            if (workerActive == active) pendingError = "Capture permission error";
         } finally {
             if (recorder != null) {
                 try {
@@ -382,7 +404,7 @@ public class AudioShareService extends Service {
         }
     }
 
-    private void runToneLoop() {
+    private void runToneLoop(AtomicBoolean active) {
         AudioTrack track = createOutputAudioTrack();
         if (track != null) {
             try {
@@ -407,7 +429,7 @@ public class AudioShareService extends Service {
         final long baseElapsedMs = SystemClock.elapsedRealtime();
 
         try {
-            while (workerActive.get()) {
+            while (active.get()) {
                 bb.clear();
                 for (int i = 0; i < FRAME_SAMPLES; i++) {
                     // Smooth 250 ms chime pulse every 1000 ms for easy sync checking.
@@ -425,13 +447,15 @@ public class AudioShareService extends Service {
                     sampleIndex++;
                 }
 
+                if (!active.get()) break;
                 long monoMs = baseEpochMs + (SystemClock.elapsedRealtime() - baseElapsedMs);
                 NativeBridge.pushAudioFrame(frame, FRAME_BYTES, monoMs);
                 if (track != null) {
-                    track.write(frame, 0, FRAME_BYTES, AudioTrack.WRITE_NON_BLOCKING);
+                    writeHostPcm(track, frame, active);
                 }
 
                 nextTickNs += 10_000_000L;
+                if (System.nanoTime() - nextTickNs > 100_000_000L) nextTickNs = System.nanoTime();
                 sleepUntilNs(nextTickNs);
             }
         } finally {
@@ -439,7 +463,7 @@ public class AudioShareService extends Service {
         }
     }
 
-    private void runFileLoop(Uri fileUri) {
+    private void runFileLoop(Uri fileUri, AtomicBoolean active) {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
         AudioTrack track = null;
@@ -463,7 +487,7 @@ public class AudioShareService extends Service {
 
             if (audioTrackIndex < 0 || inputFormat == null || mime == null) {
                 Log.w(TAG, "No audio track found in URI: " + fileUri);
-                pendingError = "No audio track in file";
+                if (workerActive == active) pendingError = "No audio track in file";
                 return;
             }
 
@@ -494,7 +518,7 @@ public class AudioShareService extends Service {
             boolean inputDone = false;
             boolean outputDone = false;
 
-            while (workerActive.get() && !outputDone) {
+            while (active.get() && !outputDone) {
                 if (!inputDone) {
                     int inIndex = codec.dequeueInputBuffer(10_000);
                     if (inIndex >= 0) {
@@ -519,7 +543,7 @@ public class AudioShareService extends Service {
                     if (outBuf != null && info.size > 0) {
                         outBuf.position(info.offset);
                         outBuf.limit(info.offset + info.size);
-                        resampler.process(outBuf, info.size, accumulator, workerActive);
+                        resampler.process(outBuf, info.size, accumulator, active);
                     }
                     codec.releaseOutputBuffer(outIndex, false);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -537,12 +561,12 @@ public class AudioShareService extends Service {
                 }
             }
 
-            if (workerActive.get()) {
-                accumulator.flushPad();
+            if (active.get()) {
+                accumulator.flushPad(active);
             }
         } catch (Throwable e) {
             Log.e(TAG, "Error decoding file", e);
-            pendingError = "File decode failed: " + e.getClass().getSimpleName();
+            if (workerActive == active) pendingError = "File decode failed: " + e.getClass().getSimpleName();
         } finally {
             if (codec != null) {
                 try {
@@ -580,6 +604,20 @@ public class AudioShareService extends Service {
         } catch (Throwable t) {
             Log.w(TAG, "Failed to create AudioTrack", t);
             return null;
+        }
+    }
+
+    // AudioTrack nonblocking writes may accept only part of a frame. Retry the
+    // remainder within the 10ms pacing budget, never stall remote playback indefinitely.
+    private static void writeHostPcm(AudioTrack track, byte[] frame, AtomicBoolean active) {
+        final long deadlineNs = System.nanoTime() + 6_000_000L;
+        int offset = 0;
+        while (offset < frame.length && active.get()) {
+            int written = track.write(frame, offset, frame.length - offset, AudioTrack.WRITE_NON_BLOCKING);
+            if (written < 0) return;
+            offset += written;
+            if (offset == frame.length || System.nanoTime() >= deadlineNs) return;
+            if (written == 0) sleepUntilNs(System.nanoTime() + 1_000_000L);
         }
     }
 
@@ -639,19 +677,21 @@ public class AudioShareService extends Service {
             }
         }
 
-        void flushPad() {
-            if (sampleCount > 0) {
+        void flushPad(AtomicBoolean active) {
+            if (sampleCount > 0 && active.get()) {
                 while (sampleCount < FRAME_SAMPLES) {
                     bb.putShort((short) 0);
                     bb.putShort((short) 0);
                     sampleCount++;
                 }
-                emitFrame(null);
+                emitFrame(active);
             }
         }
 
         private void emitFrame(AtomicBoolean active) {
-            if (active != null && !active.get()) {
+            if (!active.get()) {
+                bb.clear();
+                sampleCount = 0;
                 return;
             }
             long now = System.nanoTime();
@@ -665,11 +705,16 @@ public class AudioShareService extends Service {
                 sleepUntilNs(nextTickNs);
             }
             nextTickNs += 10_000_000L;
+            if (!active.get()) {
+                bb.clear();
+                sampleCount = 0;
+                return;
+            }
 
             long monoMs = baseEpochMs + (SystemClock.elapsedRealtime() - baseElapsedMs);
             NativeBridge.pushAudioFrame(frame, FRAME_BYTES, monoMs);
             if (hostTrack != null) {
-                hostTrack.write(frame, 0, FRAME_BYTES, AudioTrack.WRITE_NON_BLOCKING);
+                writeHostPcm(hostTrack, frame, active);
             }
             bb.clear();
             sampleCount = 0;

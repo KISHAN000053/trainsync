@@ -1,4 +1,5 @@
 {
+  "source_sha": "71a68d7a5a9b6371a0d9def977c59707e8286bec",
   "fixture": "actual Rust sim_host, generated PCM, two Chromium mobile viewports on loopback",
   "host_ready": true,
   "events": [
@@ -7,6 +8,7 @@
       "receivers": [
         {
           "status": "Disconnected",
+          "hint": "Offline-ready PCM16 sync receiver \u00b7 Tap above to unlock audio",
           "frames": "0",
           "format": "-- / --",
           "lip": "0 ms",
@@ -18,6 +20,7 @@
         },
         {
           "status": "Disconnected",
+          "hint": "Offline-ready PCM16 sync receiver \u00b7 Tap above to unlock audio",
           "frames": "0",
           "format": "-- / --",
           "lip": "0 ms",
@@ -34,23 +37,25 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "73",
+          "hint": "Receiving scheduled audio",
+          "frames": "44",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
           "frame_sub": "Underruns: 0 \u00b7 Drops: 0",
-          "clock": "Clock: calibrated",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
-          "frames": "89",
+          "hint": "Receiving scheduled audio",
+          "frames": "69",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 1",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 0 \u00b7 Drops: 0",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
@@ -61,23 +66,25 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "223",
+          "hint": "Receiving scheduled audio",
+          "frames": "171",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 5",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 2 \u00b7 Drops: 10",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
+          "hint": "Receiving scheduled audio",
           "frames": "239",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 8",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 33",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
@@ -88,23 +95,25 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "343",
+          "hint": "Receiving scheduled audio",
+          "frames": "303",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 7",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 4 \u00b7 Drops: 33",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
-          "frames": "349",
+          "hint": "Receiving scheduled audio",
+          "frames": "329",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 33",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
@@ -115,23 +124,25 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "453",
+          "hint": "Receiving scheduled audio",
+          "frames": "423",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 7",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 4 \u00b7 Drops: 34",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
-          "frames": "459",
+          "hint": "Receiving scheduled audio",
+          "frames": "479",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 41",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
@@ -142,23 +153,25 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "603",
+          "hint": "Receiving scheduled audio",
+          "frames": "553",
           "format": "48 kHz / 2ch",
           "lip": "-50 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 12",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 4 \u00b7 Drops: 46",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
-          "frames": "609",
+          "hint": "Receiving scheduled audio",
+          "frames": "569",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "180 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 41",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
@@ -169,23 +182,25 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "703",
+          "hint": "Receiving scheduled audio",
+          "frames": "633",
           "format": "48 kHz / 2ch",
           "lip": "-50 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 12",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 4 \u00b7 Drops: 46",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
-          "frames": "709",
+          "hint": "Receiving scheduled audio",
+          "frames": "659",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "180 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 41",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
@@ -196,23 +211,25 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "793",
+          "hint": "Receiving scheduled audio",
+          "frames": "723",
           "format": "48 kHz / 2ch",
           "lip": "-50 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 1 \u00b7 Drops: 14",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 6 \u00b7 Drops: 80",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
-          "frames": "799",
+          "hint": "Receiving scheduled audio",
+          "frames": "749",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "180 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 51",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
@@ -223,33 +240,61 @@
       "receivers": [
         {
           "status": "Live Synced",
-          "frames": "893",
+          "hint": "Receiving scheduled audio",
+          "frames": "813",
           "format": "48 kHz / 2ch",
           "lip": "-50 ms",
           "buffer": "60 ms",
-          "frame_sub": "Underruns: 1 \u00b7 Drops: 14",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 6 \u00b7 Drops: 81",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         },
         {
           "status": "Live Synced",
-          "frames": "899",
+          "hint": "Receiving scheduled audio",
+          "frames": "829",
           "format": "48 kHz / 2ch",
           "lip": "0 ms",
           "buffer": "180 ms",
-          "frame_sub": "Underruns: 0 \u00b7 Drops: 11",
-          "clock": "Clock: calibrated",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 52",
+          "clock": "Clock: estimated (not output delay)",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        }
+      ]
+    },
+    {
+      "name": "idle",
+      "receivers": [
+        {
+          "status": "Connecting",
+          "hint": "Host reachable \u00b7 waiting for audio",
+          "frames": "1,800",
+          "format": "48 kHz / 2ch",
+          "lip": "-50 ms",
+          "buffer": "60 ms",
+          "frame_sub": "Underruns: 22 \u00b7 Drops: 205",
+          "clock": "Clock: estimated (not output delay)",
+          "scrollWidth": 390,
+          "clientWidth": 390
+        },
+        {
+          "status": "Connecting",
+          "hint": "Host reachable \u00b7 waiting for audio",
+          "frames": "1,800",
+          "format": "48 kHz / 2ch",
+          "lip": "0 ms",
+          "buffer": "180 ms",
+          "frame_sub": "Underruns: 3 \u00b7 Drops: 109",
+          "clock": "Clock: estimated (not output delay)",
           "scrollWidth": 390,
           "clientWidth": 390
         }
       ]
     }
   ],
+  "chromium_version": "158.0.8127.0",
   "browser_errors": [],
-  "verified": true,
-  "source_sha": "3da43d45fe3e1d2e9c74c540464f9971cb6e608d",
-  "browser": "Chromium 158.0.8127.0, scratch-only @sparticuz/chromium 158.0.1",
-  "viewport": "390x900 CSS, DPR2, mobile/touch",
-  "physical_earbuds_tested": false
+  "verified": true
 }
