@@ -1,0 +1,1 @@
+One movie, more listeners. TrainSync shares permitted Android audio on a private hotspot. Friends join in a browser and tune their own delay. Demo shows real synthetic-stream liveness, not measured acoustic sync. Source: https://github.com/KISHAN000053/trainsync
